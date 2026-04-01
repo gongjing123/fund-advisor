@@ -1,0 +1,49 @@
+server:
+  port: ${PORT:8002}
+
+spring:
+  application:
+    name: fund-advisor-java
+  datasource:
+    url: jdbc:mysql://localhost:3306/fund_advisor?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: root
+    password: Foxconn123
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    default-property-inclusion: non_null
+  flyway:
+    enabled: false
+    locations: classpath:db/migration-mysql
+  thymeleaf:
+    prefix: classpath:/ui/templates/
+  web:
+    resources:
+      static-locations: classpath:/ui/static/
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+
+app:
+  project-name: ${PROJECT_NAME:Fund Advisor}
+  jwt-secret-key: ${JWT_SECRET_KEY:change-me-in-production}
+  access-token-expire-minutes: ${ACCESS_TOKEN_EXPIRE_MINUTES:10080}
+  allowed-origins: ${ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175}
+  llm-provider: openai
+#  openai-api-key: sk-M2w7YyKDB3rZIZZd2pfxMqOWlfM8T4zeeogSzwD4iBPpDBSX
+#  openai-base-url: https://free.luciferai.cc
+#  openai-model: gpt-5.4
+#  openai-api-key: sk-dCmf6LYAX7DxT3t_OkQS3PLuMyz_H0szFaJNCIeoyoeGBzYJhnCkx50VnbE
+#  openai-base-url: https://code.claudex.us.ci/v1
+#  openai-model: claude-haiku-4-5
+  openai-api-key: sk-pkPx0S4mH2ihuAKURNCobUHfl7BunrS3FuWbmug0jviqh9WB
+  openai-base-url: https://newapi.zhx47.top
+  openai-model: gpt-5.4
+  anthropic-api-key: ""
+  llm-timeout-seconds: 1800
+  tavily-api-key: ${TAVILY_API_KEY:}
+  cn-fund-estimate-sampling-enabled: ${CN_FUND_ESTIMATE_SAMPLING_ENABLED:true}
+  cn-fund-estimate-sampling-interval-seconds: ${CN_FUND_ESTIMATE_SAMPLING_INTERVAL_SECONDS:60}
+  cn-fund-estimate-sampling-retention-days: ${CN_FUND_ESTIMATE_SAMPLING_RETENTION_DAYS:7}
+  cn-fund-estimate-sampling-zone-id: ${CN_FUND_ESTIMATE_SAMPLING_ZONE_ID:Asia/Shanghai}

@@ -1,0 +1,7 @@
+com\fundadvisor\position\service\PositionTradeServiceTest.class
+com\fundadvisor\market\service\MarketSnapshotServiceTest$StubCnMarketService.class
+com\fundadvisor\market\service\MarketSnapshotServiceTest$StubUsMarketService.class
+com\fundadvisor\market\service\MarketSnapshotServiceTest.class
+com\fundadvisor\position\service\PositionServiceTest.class
+com\fundadvisor\sim\service\SimServiceTest.class
+com\fundadvisor\sim\service\SimServiceTest$1.class

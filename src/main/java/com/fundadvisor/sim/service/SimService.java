@@ -1,0 +1,1118 @@
+package com.fundadvisor.sim.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fundadvisor.common.exception.NotFoundException;
+import com.fundadvisor.integration.llm.LlmService;
+import com.fundadvisor.market.dto.SnapshotItem;
+import com.fundadvisor.market.service.MarketSnapshotService;
+import com.fundadvisor.news.dto.NewsResponse;
+import com.fundadvisor.news.service.NewsService;
+import com.fundadvisor.position.entity.PositionEntity;
+import com.fundadvisor.position.mapper.PositionMapper;
+import com.fundadvisor.sim.dto.SimDashboardResponse;
+import com.fundadvisor.sim.dto.SimDecisionAction;
+import com.fundadvisor.sim.dto.SimDecisionResult;
+import com.fundadvisor.sim.dto.SimHoldingCompareItem;
+import com.fundadvisor.sim.dto.SimInitResponse;
+import com.fundadvisor.sim.dto.SimPerformancePoint;
+import com.fundadvisor.sim.dto.SimRunConfirmRequest;
+import com.fundadvisor.sim.dto.SimRunPreviewResponse;
+import com.fundadvisor.sim.dto.SimRunStartResponse;
+import com.fundadvisor.sim.dto.SimRunStatusResponse;
+import com.fundadvisor.sim.dto.SimStageStats;
+import com.fundadvisor.sim.dto.SimTradeResponse;
+import com.fundadvisor.sim.dto.SimResetResponse;
+import com.fundadvisor.sim.entity.SimAccountEntity;
+import com.fundadvisor.sim.entity.SimPositionEntity;
+import com.fundadvisor.sim.entity.SimRunEntity;
+import com.fundadvisor.sim.entity.SimTradeEntity;
+import com.fundadvisor.sim.mapper.SimAccountMapper;
+import com.fundadvisor.sim.mapper.SimPositionMapper;
+import com.fundadvisor.sim.mapper.SimRunMapper;
+import com.fundadvisor.sim.mapper.SimTradeMapper;
+import com.fundadvisor.user.entity.UserEntity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+
+@Service
+public class SimService {
+    private static final Logger log = LoggerFactory.getLogger(SimService.class);
+    private static final double DEFAULT_PRINCIPAL = 10000d;
+    private static final LocalTime RUN_TIME = LocalTime.of(14, 30);
+    private static final long PREVIEW_TTL_MINUTES = 30L;
+
+    private final PositionMapper positionMapper;
+    private final SimAccountMapper simAccountMapper;
+    private final SimPositionMapper simPositionMapper;
+    private final SimRunMapper simRunMapper;
+    private final SimTradeMapper simTradeMapper;
+    private final MarketSnapshotService marketSnapshotService;
+    private final NewsService newsService;
+    private final LlmService llmService;
+    private final ObjectMapper objectMapper;
+    private final Executor adviceExecutor;
+    private final TransactionTemplate transactionTemplate;
+    private final Map<String, PendingPreview> pendingPreviews = new ConcurrentHashMap<String, PendingPreview>();
+
+    public SimService(PositionMapper positionMapper,
+                      SimAccountMapper simAccountMapper,
+                      SimPositionMapper simPositionMapper,
+                      SimRunMapper simRunMapper,
+                      SimTradeMapper simTradeMapper,
+                      MarketSnapshotService marketSnapshotService,
+                      NewsService newsService,
+                      LlmService llmService,
+                      ObjectMapper objectMapper,
+                      @Qualifier("adviceExecutor") Executor adviceExecutor,
+                      TransactionTemplate transactionTemplate) {
+        this.positionMapper = positionMapper;
+        this.simAccountMapper = simAccountMapper;
+        this.simPositionMapper = simPositionMapper;
+        this.simRunMapper = simRunMapper;
+        this.simTradeMapper = simTradeMapper;
+        this.marketSnapshotService = marketSnapshotService;
+        this.newsService = newsService;
+        this.llmService = llmService;
+        this.objectMapper = objectMapper;
+        this.adviceExecutor = adviceExecutor;
+        this.transactionTemplate = transactionTemplate;
+    }
+
+    @Transactional
+    public SimInitResponse init(UserEntity user) {
+        List<PositionEntity> realPositions = loadRealPositions(user);
+        if (realPositions.isEmpty()) {
+            throw new IllegalArgumentException("请先录入真实持仓后再初始化模拟盘");
+        }
+        SimAccountEntity existing = getAccount(user.getId());
+        clearAccountData(existing, user.getId());
+
+        double totalAmount = 0d;
+        for (PositionEntity position : realPositions) {
+            totalAmount += valueOrZero(position.getAmount());
+        }
+        if (totalAmount <= 0d) {
+            throw new IllegalArgumentException("真实持仓金额无效，无法初始化模拟盘");
+        }
+
+        double initialPrincipal = round2(Math.min(DEFAULT_PRINCIPAL, totalAmount));
+
+        SimAccountEntity account = new SimAccountEntity();
+        account.setUserId(user.getId());
+        account.setInitialPrincipal(DEFAULT_PRINCIPAL);
+        account.setCashBalance(round2(DEFAULT_PRINCIPAL - initialPrincipal));
+        account.setStatus("active");
+        account.setSourcePositionSnapshotJson(writeJson(realPositions));
+        simAccountMapper.insert(account);
+
+        double allocated = 0d;
+        int positionCount = 0;
+        for (PositionEntity real : realPositions) {
+            double realAmount = valueOrZero(real.getAmount());
+            if (realAmount <= 0d) {
+                continue;
+            }
+            double targetAmount = realAmount;
+            if (totalAmount > DEFAULT_PRINCIPAL) {
+                targetAmount = round2(DEFAULT_PRINCIPAL * realAmount / totalAmount);
+            }
+            if (targetAmount <= 0d) {
+                continue;
+            }
+            SimPositionEntity sim = new SimPositionEntity();
+            sim.setAccountId(account.getId());
+            sim.setAssetType(real.getAssetType());
+            sim.setMarket(real.getMarket());
+            sim.setCode(real.getCode());
+            sim.setName(real.getName());
+            sim.setCurrency(real.getCurrency());
+            sim.setAvgCost(real.getAvgCost());
+            sim.setUnits(real.getAvgCost() == null || real.getAvgCost() <= 0d ? 0d : round4(targetAmount / real.getAvgCost()));
+            sim.setAmount(round2(sim.getUnits() * valueOrZero(real.getAvgCost())));
+            sim.setLastBuyDate(real.getLastBuyDate());
+            simPositionMapper.insert(sim);
+            allocated += valueOrZero(sim.getAmount());
+            positionCount++;
+        }
+        account.setCashBalance(round2(Math.max(0d, DEFAULT_PRINCIPAL - allocated)));
+        simAccountMapper.updateById(account);
+
+        SimInitResponse response = new SimInitResponse();
+        response.setStatus("initialized");
+        response.setAccountId(account.getId());
+        response.setInitialPrincipal(account.getInitialPrincipal());
+        response.setCashBalance(account.getCashBalance());
+        response.setPositionCount(positionCount);
+        return response;
+    }
+
+    public SimRunPreviewResponse startRun(UserEntity user) {
+        SimAccountEntity account = requireAccount(user.getId());
+        validateRunTime();
+        cleanupExpiredPreviews();
+        RunContext context = prepareRunContext(account);
+        SimDecisionResult result = buildDecisionResult(account, context.snapshots, context.news);
+        String previewId = UUID.randomUUID().toString();
+        PendingPreview preview = new PendingPreview();
+        preview.previewId = previewId;
+        preview.userId = user.getId();
+        preview.accountId = account.getId();
+        preview.createdAt = LocalDateTime.now();
+        preview.expiresAt = preview.createdAt.plusMinutes(PREVIEW_TTL_MINUTES);
+        preview.startingAsset = context.startingAsset;
+        preview.cashBalance = account.getCashBalance();
+        preview.marketValue = context.marketValue;
+        preview.resultJson = writeJson(result);
+        preview.inputJson = writeJson(context.input);
+        pendingPreviews.put(previewId, preview);
+
+        SimRunPreviewResponse response = new SimRunPreviewResponse();
+        response.setStatus("preview_ready");
+        response.setPreviewId(previewId);
+        response.setGeneratedAt(result.getGeneratedAt() == null ? preview.createdAt : result.getGeneratedAt());
+        response.setCashBalance(account.getCashBalance());
+        response.setMarketValue(context.marketValue);
+        response.setStartingAsset(context.startingAsset);
+        response.setResult(result);
+        return response;
+    }
+
+    public SimRunStartResponse confirmRun(UserEntity user, SimRunConfirmRequest request) {
+        SimAccountEntity account = requireAccount(user.getId());
+        validateRunTime();
+        cleanupExpiredPreviews();
+        LocalDate today = currentDate();
+        if (today.equals(account.getLastRunDate())) {
+            throw new IllegalArgumentException("今天已经执行过 AI 模拟操盘");
+        }
+        String previewId = request == null ? null : trim(request.getPreviewId());
+        if (previewId == null) {
+            throw new IllegalArgumentException("缺少 previewId");
+        }
+        PendingPreview preview = pendingPreviews.get(previewId);
+        if (preview == null || !user.getId().equals(preview.userId) || !account.getId().equals(preview.accountId)) {
+            throw new IllegalArgumentException("预览已失效，请重新生成");
+        }
+        if (preview.consumed) {
+            throw new IllegalArgumentException("该预览已执行，请重新生成");
+        }
+        if (preview.expiresAt != null && preview.expiresAt.isBefore(LocalDateTime.now())) {
+            pendingPreviews.remove(previewId);
+            throw new IllegalArgumentException("预览已过期，请重新生成");
+        }
+
+        preview.consumed = true;
+        SimRunEntity run = new SimRunEntity();
+        run.setAccountId(account.getId());
+        run.setUserId(user.getId());
+        run.setRunDate(today);
+        run.setStatus("pending");
+        run.setProgress("任务已加入队列");
+        run.setInputSnapshotJson(preview.inputJson == null ? "{}" : preview.inputJson);
+        run.setStartingAsset(preview.startingAsset);
+        simRunMapper.insert(run);
+
+        final Long runId = run.getId();
+        final String finalPreviewId = previewId;
+        adviceExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                runTask(runId, finalPreviewId);
+            }
+        });
+
+        SimRunStartResponse response = new SimRunStartResponse();
+        response.setStatus("started");
+        response.setRunId(runId);
+        return response;
+    }
+
+    @Transactional
+    public SimResetResponse reset(UserEntity user) {
+        SimAccountEntity existing = getAccount(user.getId());
+        clearAccountData(existing, user.getId());
+
+        SimResetResponse response = new SimResetResponse();
+        response.setStatus("reset");
+        response.setCleared(existing != null);
+        return response;
+    }
+
+    public SimRunStatusResponse getRun(UserEntity user, Long runId) {
+        SimRunEntity run = simRunMapper.selectOne(new LambdaQueryWrapper<SimRunEntity>()
+                .eq(SimRunEntity::getId, runId)
+                .eq(SimRunEntity::getUserId, user.getId())
+                .last("limit 1"));
+        if (run == null) {
+            throw new NotFoundException("Sim run not found");
+        }
+        return toRunResponse(run);
+    }
+
+    public SimDashboardResponse getDashboard(UserEntity user) {
+        SimAccountEntity account = requireAccount(user.getId());
+        SimDashboardResponse response = new SimDashboardResponse();
+        response.setInitialPrincipal(account.getInitialPrincipal());
+        response.setCashBalance(account.getCashBalance());
+
+        List<SimRunEntity> runs = simRunMapper.selectList(new LambdaQueryWrapper<SimRunEntity>()
+                .eq(SimRunEntity::getAccountId, account.getId())
+                .eq(SimRunEntity::getStatus, "completed")
+                .orderByAsc(SimRunEntity::getRunDate));
+        SimRunEntity latestRun = simRunMapper.selectOne(new LambdaQueryWrapper<SimRunEntity>()
+                .eq(SimRunEntity::getAccountId, account.getId())
+                .orderByDesc(SimRunEntity::getCreatedAt)
+                .last("limit 1"));
+        for (SimRunEntity run : runs) {
+            SimPerformancePoint point = new SimPerformancePoint();
+            point.setLabel(run.getRunDate() == null ? "-" : run.getRunDate().toString());
+            point.setAsset(valueOrZero(run.getEndingAsset()));
+            response.getPerformance().add(point);
+        }
+
+        List<SimTradeEntity> trades = simTradeMapper.selectList(new LambdaQueryWrapper<SimTradeEntity>()
+                .eq(SimTradeEntity::getAccountId, account.getId())
+                .orderByDesc(SimTradeEntity::getTradeDate)
+                .orderByDesc(SimTradeEntity::getCreatedAt)
+                .last("limit 50"));
+        for (SimTradeEntity trade : trades) {
+            response.getTrades().add(toTradeResponse(trade));
+        }
+
+        List<PositionEntity> realPositions = loadRealPositions(user);
+        List<SimPositionEntity> simPositions = loadSimPositions(account.getId());
+        Map<String, SimPositionEntity> simByCode = new LinkedHashMap<String, SimPositionEntity>();
+        for (SimPositionEntity sim : simPositions) {
+            simByCode.put(normalizeCode(sim.getCode()), sim);
+        }
+        for (PositionEntity real : realPositions) {
+            SimHoldingCompareItem item = new SimHoldingCompareItem();
+            item.setCode(real.getCode());
+            item.setName(real.getName());
+            item.setRealAmount(real.getAmount());
+            item.setRealUnits(real.getUnits());
+            SimPositionEntity sim = simByCode.remove(normalizeCode(real.getCode()));
+            if (sim != null) {
+                item.setSimAmount(sim.getAmount());
+                item.setSimUnits(sim.getUnits());
+            }
+            response.getHoldingCompare().add(item);
+        }
+        for (SimPositionEntity leftover : simByCode.values()) {
+            SimHoldingCompareItem item = new SimHoldingCompareItem();
+            item.setCode(leftover.getCode());
+            item.setName(leftover.getName());
+            item.setSimAmount(leftover.getAmount());
+            item.setSimUnits(leftover.getUnits());
+            response.getHoldingCompare().add(item);
+        }
+
+        response.setMarketValue(round2(totalMarketValue(simPositions)));
+        response.setLatestAsset(round2(response.getCashBalance() + valueOrZero(response.getMarketValue())));
+        response.setStageStats(buildStageStats(account.getInitialPrincipal(), runs));
+        response.setLatestRun(latestRun == null ? null : toRunResponse(latestRun));
+        return response;
+    }
+
+    private void runTask(Long runId, String previewId) {
+        SimRunEntity run = simRunMapper.selectById(runId);
+        if (run == null) {
+            pendingPreviews.remove(previewId);
+            return;
+        }
+        PendingPreview preview = pendingPreviews.get(previewId);
+        if (preview == null) {
+            run.setStatus("failed");
+            run.setProgress("执行失败");
+            run.setErrorMessage("预览已失效，请重新生成");
+            simRunMapper.updateById(run);
+            return;
+        }
+        try {
+            updateRun(run, "running", "加载待执行预览...");
+            SimAccountEntity account = requireAccount(run.getUserId());
+            SimDecisionResult result = objectMapper.readValue(preview.resultJson, SimDecisionResult.class);
+            RunContext context = prepareRunContext(account);
+            run.setInputSnapshotJson(preview.inputJson == null ? writeJson(context.input) : preview.inputJson);
+            run.setStartingAsset(context.startingAsset);
+            simRunMapper.updateById(run);
+
+            updateRun(run, "running", "执行模拟交易...");
+            result = executeDecision(account, run, result, context.snapshots);
+
+            List<SimPositionEntity> updatedPositions = loadSimPositions(account.getId());
+            double marketValue = totalMarketValue(updatedPositions);
+            run.setStatus("completed");
+            run.setProgress("已完成");
+            run.setMarketValue(round2(marketValue));
+            run.setCashBalance(account.getCashBalance());
+            run.setEndingAsset(round2(account.getCashBalance() + marketValue));
+            run.setResultJson(writeJson(result));
+            simRunMapper.updateById(run);
+
+            account.setLastRunDate(run.getRunDate());
+            simAccountMapper.updateById(account);
+        } catch (Exception e) {
+            log.error("Sim run execution failed: previewId={}, runId={}", previewId, run.getId(), e);
+            run.setStatus("failed");
+            run.setProgress("执行失败");
+            run.setErrorMessage(e.getMessage());
+            simRunMapper.updateById(run);
+        } finally {
+            pendingPreviews.remove(previewId);
+        }
+    }
+
+    private SimDecisionResult buildDecisionResult(SimAccountEntity account,
+                                                  List<SnapshotItem> snapshots,
+                                                  NewsResponse news) {
+        SimDecisionResult fallback = buildRuleDecision(snapshots);
+        try {
+            String prompt = buildPrompt(account, snapshots, news);
+            Map<String, Object> raw = llmService.generateJson(prompt);
+            return mergeDecision(parseDecision(raw), fallback);
+        } catch (Exception ex) {
+            log.warn("LLM decision generation failed, falling back to rules", ex);
+            fallback.setProvider("rules");
+            fallback.setProviderDetail("模型调用失败，已切换到规则决策：" + safeMessage(ex));
+            return fallback;
+        }
+    }
+
+    private SimDecisionResult buildRuleDecision(List<SnapshotItem> snapshots) {
+        SimDecisionResult result = new SimDecisionResult();
+        List<SimDecisionAction> actions = new ArrayList<SimDecisionAction>();
+        double totalAmount = 0d;
+        for (SnapshotItem snapshot : snapshots) {
+            totalAmount += valueOrZero(snapshot.getPositionAmount());
+        }
+        List<SnapshotItem> sorted = new ArrayList<SnapshotItem>(snapshots);
+        Collections.sort(sorted, new Comparator<SnapshotItem>() {
+            @Override
+            public int compare(SnapshotItem left, SnapshotItem right) {
+                return Double.compare(score(right), score(left));
+            }
+        });
+        int priority = 1;
+        for (SnapshotItem snapshot : sorted) {
+            SimDecisionAction action = new SimDecisionAction();
+            action.setCode(snapshot.getCode());
+            action.setName(snapshot.getName());
+            action.setAssetType(snapshot.getAssetType());
+            action.setMarket(snapshot.getMarket());
+            action.setPriority(priority++);
+            double amount = valueOrZero(snapshot.getPositionAmount());
+            double weight = totalAmount <= 0d ? 0d : amount / totalAmount;
+            if (!Boolean.TRUE.equals(snapshot.getPricingUsableForTrade())) {
+                action.setAction("HOLD");
+                action.setAmount(0d);
+                action.setReason(buildPricingUnavailableReason(snapshot));
+            } else if (snapshot.getDayChangePct() != null && snapshot.getDayChangePct() <= -1.5d) {
+                action.setAction("BUY");
+                action.setAmount(round2(Math.max(300d, amount * 0.12d)));
+                action.setReason("回撤后尝试小幅加仓，观察修复力度");
+            } else if (snapshot.getPositionReturnPct() != null && snapshot.getPositionReturnPct() >= 10d) {
+                action.setAction("SELL");
+                action.setAmount(round2(Math.max(300d, amount * 0.18d)));
+                action.setReason("已有一定浮盈，先锁定部分收益");
+            } else if (weight >= 0.28d) {
+                action.setAction("SELL");
+                action.setAmount(round2(Math.max(300d, amount * 0.10d)));
+                action.setReason("单一标的仓位偏高，适当降低集中度");
+            } else {
+                action.setAction("HOLD");
+                action.setAmount(0d);
+                action.setReason("暂不操作，继续观察趋势与数据质量");
+            }
+            actions.add(action);
+        }
+        result.setActions(actions);
+        result.setPortfolioView("规则引擎根据当前持仓盈亏、单日波动与集中度生成模拟动作。");
+        result.setRiskWarning("AI 模拟盘仅供长期观察，不构成投资建议。短期波动较大时优先控制仓位。 ");
+        result.getDecisionBasis().add("优先处理浮盈保护、回撤修复和集中度问题。");
+        result.getDataQualityNotes().add("若行情快照缺失，则动作会偏保守。 ");
+        result.setGeneratedAt(LocalDateTime.now());
+        result.setProvider("rules");
+        result.setProviderDetail("根据持仓快照生成简化模拟动作。 ");
+        return result;
+    }
+
+    public SimDecisionResult executeDecision(final SimAccountEntity account,
+                                             final SimRunEntity run,
+                                             final SimDecisionResult result,
+                                             final List<SnapshotItem> snapshots) {
+        SimDecisionResult executed = transactionTemplate.execute(new TransactionCallback<SimDecisionResult>() {
+            @Override
+            public SimDecisionResult doInTransaction(org.springframework.transaction.TransactionStatus status) {
+                Map<String, SnapshotItem> snapshotByCode = new LinkedHashMap<String, SnapshotItem>();
+                for (SnapshotItem snapshot : snapshots) {
+                    snapshotByCode.put(normalizeCode(snapshot.getCode()), snapshot);
+                }
+                Map<String, SimPositionEntity> positionByCode = new LinkedHashMap<String, SimPositionEntity>();
+                for (SimPositionEntity position : loadSimPositions(account.getId())) {
+                    positionByCode.put(normalizeCode(position.getCode()), position);
+                }
+
+                for (SimDecisionAction action : result.getActions()) {
+                    String normalizedAction = normalizeDecisionAction(action.getAction());
+                    action.setAction(normalizedAction);
+                    if ("HOLD".equals(normalizedAction)) {
+                        action.setStatus("skipped");
+                        action.setExecutedAmount(0d);
+                        action.setExecutedUnits(0d);
+                        continue;
+                    }
+                    double requestedAmount = valueOrZero(action.getAmount());
+                    if (requestedAmount <= 0d) {
+                        action.setStatus("skipped");
+                        action.setExecutedAmount(0d);
+                        action.setExecutedUnits(0d);
+                        continue;
+                    }
+                    SnapshotItem snapshot = snapshotByCode.get(normalizeCode(action.getCode()));
+                    boolean pricingUsable = snapshot != null && Boolean.TRUE.equals(snapshot.getPricingUsableForTrade());
+                    double price = snapshot == null || snapshot.getLatestPriceOrNav() == null || snapshot.getLatestPriceOrNav() <= 0d
+                            ? 0d : snapshot.getLatestPriceOrNav();
+                    if (!pricingUsable) {
+                        action.setStatus("skipped");
+                        action.setReason(appendReason(action.getReason(), buildPricingUnavailableReason(snapshot)));
+                        action.setExecutedAmount(0d);
+                        action.setExecutedUnits(0d);
+                        continue;
+                    }
+                    if (price <= 0d) {
+                        action.setStatus("skipped");
+                        action.setReason(appendReason(action.getReason(), "当前未获取到可用价格，无法执行模拟交易。"));
+                        action.setExecutedAmount(0d);
+                        action.setExecutedUnits(0d);
+                        continue;
+                    }
+
+                    SimPositionEntity position = positionByCode.get(normalizeCode(action.getCode()));
+                    if ("BUY".equals(normalizedAction)) {
+                        double spend = Math.min(requestedAmount, valueOrZero(account.getCashBalance()));
+                        if (spend <= 0d) {
+                            action.setStatus("rejected");
+                            action.setExecutedAmount(0d);
+                            action.setExecutedUnits(0d);
+                            continue;
+                        }
+                        double units = round4(spend / price);
+                        if (units <= 0d) {
+                            action.setStatus("rejected");
+                            action.setExecutedAmount(0d);
+                            action.setExecutedUnits(0d);
+                            continue;
+                        }
+                        if (position == null) {
+                            position = new SimPositionEntity();
+                            position.setAccountId(account.getId());
+                            position.setAssetType(snapshot == null ? action.getAssetType() : snapshot.getAssetType());
+                            position.setMarket(snapshot == null ? action.getMarket() : snapshot.getMarket());
+                            position.setCode(action.getCode());
+                            position.setName(snapshot == null ? action.getName() : snapshot.getName());
+                            position.setCurrency(snapshot == null || snapshot.getCurrency() == null ? currencyForMarket(action.getMarket()) : snapshot.getCurrency());
+                            position.setUnits(0d);
+                            position.setAvgCost(0d);
+                            position.setAmount(0d);
+                            simPositionMapper.insert(position);
+                            positionByCode.put(normalizeCode(position.getCode()), position);
+                        }
+                        double oldUnits = valueOrZero(position.getUnits());
+                        double oldCost = valueOrZero(position.getAvgCost());
+                        double newUnits = oldUnits + units;
+                        double newAvgCost = newUnits <= 0d ? 0d : round4(((oldUnits * oldCost) + spend) / newUnits);
+                        position.setUnits(newUnits);
+                        position.setAvgCost(newAvgCost);
+                        position.setAmount(round2(newUnits * newAvgCost));
+                        position.setLastBuyDate(run.getRunDate());
+                        simPositionMapper.updateById(position);
+                        account.setCashBalance(round2(valueOrZero(account.getCashBalance()) - spend));
+                        simAccountMapper.updateById(account);
+                        saveTrade(account, run, position, normalizedAction, units, price, spend, action.getReason());
+                        action.setExecutedAmount(spend);
+                        action.setExecutedUnits(units);
+                        action.setStatus("executed");
+                    } else {
+                        if (position == null || valueOrZero(position.getUnits()) <= 0d) {
+                            action.setStatus("rejected");
+                            action.setExecutedAmount(0d);
+                            action.setExecutedUnits(0d);
+                            continue;
+                        }
+                        double maxAmount = round2(valueOrZero(position.getUnits()) * price);
+                        double sellAmount = "CLOSE".equals(normalizedAction) ? maxAmount : Math.min(requestedAmount, maxAmount);
+                        if (sellAmount <= 0d) {
+                            action.setStatus("rejected");
+                            action.setExecutedAmount(0d);
+                            action.setExecutedUnits(0d);
+                            continue;
+                        }
+                        double sellUnits = "CLOSE".equals(normalizedAction)
+                                ? valueOrZero(position.getUnits())
+                                : round4(Math.min(valueOrZero(position.getUnits()), sellAmount / price));
+                        if (sellUnits <= 0d) {
+                            action.setStatus("rejected");
+                            action.setExecutedAmount(0d);
+                            action.setExecutedUnits(0d);
+                            continue;
+                        }
+                        double actualAmount = round2(sellUnits * price);
+                        double remainingUnits = round4(Math.max(0d, valueOrZero(position.getUnits()) - sellUnits));
+                        position.setUnits(remainingUnits);
+                        if (remainingUnits <= 0d) {
+                            position.setAmount(0d);
+                            position.setAvgCost(0d);
+                        } else {
+                            position.setAmount(round2(remainingUnits * valueOrZero(position.getAvgCost())));
+                        }
+                        simPositionMapper.updateById(position);
+                        account.setCashBalance(round2(valueOrZero(account.getCashBalance()) + actualAmount));
+                        simAccountMapper.updateById(account);
+                        saveTrade(account, run, position, remainingUnits <= 0d ? "CLOSE" : normalizedAction, sellUnits, price, actualAmount, action.getReason());
+                        action.setExecutedAmount(actualAmount);
+                        action.setExecutedUnits(sellUnits);
+                        action.setStatus("executed");
+                    }
+                }
+                return result;
+            }
+        });
+        return executed == null ? result : executed;
+    }
+
+    private void saveTrade(SimAccountEntity account,
+                           SimRunEntity run,
+                           SimPositionEntity position,
+                           String action,
+                           double units,
+                           double price,
+                           double amount,
+                           String reason) {
+        SimTradeEntity trade = new SimTradeEntity();
+        trade.setAccountId(account.getId());
+        trade.setRunId(run.getId());
+        trade.setAction(action);
+        trade.setAssetType(position.getAssetType());
+        trade.setMarket(position.getMarket());
+        trade.setCode(position.getCode());
+        trade.setName(position.getName());
+        trade.setCurrency(position.getCurrency());
+        trade.setUnits(round4(units));
+        trade.setPrice(round4(price));
+        trade.setAmount(round2(amount));
+        trade.setTradeDate(run.getRunDate());
+        trade.setReason(trim(reason));
+        simTradeMapper.insert(trade);
+    }
+
+    private Map<String, Object> buildRunInput(SimAccountEntity account,
+                                              List<SnapshotItem> snapshots,
+                                              NewsResponse news) {
+        Map<String, Object> payload = new LinkedHashMap<String, Object>();
+        payload.put("generated_at", LocalDateTime.now());
+        payload.put("initial_principal", account.getInitialPrincipal());
+        payload.put("cash_balance", account.getCashBalance());
+        payload.put("snapshots", snapshots);
+        payload.put("news", news);
+        return payload;
+    }
+
+    private RunContext prepareRunContext(SimAccountEntity account) {
+        List<SimPositionEntity> simPositions = loadSimPositions(account.getId());
+        List<PositionEntity> fakePositions = toPositionEntities(account, simPositions);
+        List<SnapshotItem> snapshots = new ArrayList<SnapshotItem>();
+        for (PositionEntity position : fakePositions) {
+            snapshots.add(marketSnapshotService.buildSnapshotForPosition(position));
+        }
+        NewsResponse news = newsService.buildNewsResponse(fakePositions);
+        RunContext context = new RunContext();
+        context.snapshots = snapshots;
+        context.news = news;
+        context.marketValue = round2(totalMarketValueFromSnapshots(snapshots));
+        context.startingAsset = round2(valueOrZero(account.getCashBalance()) + context.marketValue);
+        context.input = buildRunInput(account, snapshots, news);
+        return context;
+    }
+
+    private void validateRunTime() {
+        if (currentTime().isBefore(RUN_TIME)) {
+            throw new IllegalArgumentException("请在 14:30 后再触发 AI 模拟操盘");
+        }
+    }
+
+    private void cleanupExpiredPreviews() {
+        LocalDateTime now = LocalDateTime.now();
+        List<String> expiredIds = new ArrayList<String>();
+        for (Map.Entry<String, PendingPreview> entry : pendingPreviews.entrySet()) {
+            PendingPreview preview = entry.getValue();
+            if (preview == null || preview.expiresAt == null || preview.expiresAt.isBefore(now)) {
+                expiredIds.add(entry.getKey());
+            }
+        }
+        for (String previewId : expiredIds) {
+            pendingPreviews.remove(previewId);
+        }
+    }
+
+    private String buildPrompt(SimAccountEntity account,
+                               List<SnapshotItem> snapshots,
+                               NewsResponse news) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是一个基金与 ETF 的模拟操盘助手。请基于当前模拟账户持仓、新闻和市场快照，输出今日可执行的 JSON 决策。\n\n");
+        sb.append("约束：\n");
+        sb.append("1. 只输出 JSON。\n");
+        sb.append("2. 顶层必须包含 actions, portfolio_view, risk_warning, decision_basis, data_quality_notes。\n");
+        sb.append("3. actions 每项必须包含 code, name, asset_type, market, action, amount, reason, priority。\n");
+        sb.append("4. action 只能是 BUY、SELL、CLOSE、HOLD。\n");
+        sb.append("5. amount 表示本次建议买卖金额，单位为人民币或美元对应币种，不要返回份额。\n");
+        sb.append("6. 如果没有足够把握，就返回 HOLD。\n");
+        sb.append("7. 优先控制集中度和回撤，再考虑新增仓位。\n");
+        sb.append("8. 当前模拟账户本金上限为 ").append(round2(account.getInitialPrincipal())).append("，现金余额约为 ").append(round2(valueOrZero(account.getCashBalance()))).append("。\n\n");
+        sb.append("以下是输入数据：\n");
+        sb.append(writeJson(buildRunInput(account, snapshots, news)));
+        sb.append("\n\n请直接输出 JSON。\n");
+        return sb.toString();
+    }
+
+    private SimDecisionResult parseDecision(Map<String, Object> raw) {
+        SimDecisionResult result = new SimDecisionResult();
+        Object actionObj = raw.get("actions");
+        if (actionObj instanceof List<?>) {
+            List<SimDecisionAction> actions = new ArrayList<SimDecisionAction>();
+            for (Object itemObj : (List<?>) actionObj) {
+                if (!(itemObj instanceof Map<?, ?>)) {
+                    continue;
+                }
+                Map<?, ?> item = (Map<?, ?>) itemObj;
+                SimDecisionAction action = new SimDecisionAction();
+                action.setCode(str(item.get("code")));
+                action.setName(str(item.get("name")));
+                action.setAssetType(str(item.get("asset_type")));
+                action.setMarket(str(item.get("market")));
+                action.setAction(str(item.get("action")));
+                action.setAmount(readDouble(item.get("amount")));
+                action.setReason(str(item.get("reason")));
+                action.setPriority(readInt(item.get("priority")));
+                actions.add(action);
+            }
+            result.setActions(actions);
+        }
+        result.setPortfolioView(str(raw.get("portfolio_view")));
+        result.setRiskWarning(str(raw.get("risk_warning")));
+        result.setDecisionBasis(toStringList(raw.get("decision_basis")));
+        result.setDataQualityNotes(toStringList(raw.get("data_quality_notes")));
+        result.setGeneratedAt(LocalDateTime.now());
+        result.setProvider("llm");
+        result.setProviderDetail("模型已生成可执行模拟动作");
+        return result;
+    }
+
+    private SimDecisionResult mergeDecision(SimDecisionResult candidate, SimDecisionResult fallback) {
+        if (candidate == null) {
+            return fallback;
+        }
+        if (candidate.getActions() == null || candidate.getActions().isEmpty()) {
+            candidate.setActions(fallback.getActions());
+        }
+        if (blank(candidate.getPortfolioView())) {
+            candidate.setPortfolioView(fallback.getPortfolioView());
+        }
+        if (blank(candidate.getRiskWarning())) {
+            candidate.setRiskWarning(fallback.getRiskWarning());
+        }
+        if (candidate.getDecisionBasis() == null || candidate.getDecisionBasis().isEmpty()) {
+            candidate.setDecisionBasis(fallback.getDecisionBasis());
+        }
+        if (candidate.getDataQualityNotes() == null || candidate.getDataQualityNotes().isEmpty()) {
+            candidate.setDataQualityNotes(fallback.getDataQualityNotes());
+        }
+        if (candidate.getGeneratedAt() == null) {
+            candidate.setGeneratedAt(LocalDateTime.now());
+        }
+        return candidate;
+    }
+
+    private SimRunStatusResponse toRunResponse(SimRunEntity run) {
+        SimRunStatusResponse response = new SimRunStatusResponse();
+        response.setRunId(run.getId());
+        response.setRunDate(run.getRunDate());
+        response.setStatus(run.getStatus());
+        response.setProgress(run.getProgress());
+        response.setStartingAsset(run.getStartingAsset());
+        response.setEndingAsset(run.getEndingAsset());
+        response.setCashBalance(run.getCashBalance());
+        response.setMarketValue(run.getMarketValue());
+        response.setUpdatedAt(run.getUpdatedAt());
+        response.setError(run.getErrorMessage());
+        if (!blank(run.getResultJson())) {
+            try {
+                response.setResult(objectMapper.readValue(run.getResultJson(), SimDecisionResult.class));
+            } catch (Exception ignored) {
+                response.setError(run.getErrorMessage() == null ? "Failed to parse result" : run.getErrorMessage());
+            }
+        }
+        return response;
+    }
+
+    private List<SimStageStats> buildStageStats(Double initialPrincipal, List<SimRunEntity> runs) {
+        List<SimStageStats> stats = new ArrayList<SimStageStats>();
+        stats.add(buildStageStat("7d", initialPrincipal, sliceRuns(runs, 7)));
+        stats.add(buildStageStat("30d", initialPrincipal, sliceRuns(runs, 30)));
+        stats.add(buildStageStat("90d", initialPrincipal, sliceRuns(runs, 90)));
+        stats.add(buildStageStat("all", initialPrincipal, runs));
+        return stats;
+    }
+
+    private List<SimRunEntity> sliceRuns(List<SimRunEntity> runs, int days) {
+        if (runs == null || runs.isEmpty()) {
+            return new ArrayList<SimRunEntity>();
+        }
+        LocalDate cutoff = LocalDate.now().minusDays(days - 1L);
+        List<SimRunEntity> items = new ArrayList<SimRunEntity>();
+        for (SimRunEntity run : runs) {
+            if (run.getRunDate() != null && !run.getRunDate().isBefore(cutoff)) {
+                items.add(run);
+            }
+        }
+        return items;
+    }
+
+    private SimStageStats buildStageStat(String label, Double initialPrincipal, List<SimRunEntity> runs) {
+        SimStageStats stat = new SimStageStats();
+        stat.setLabel(label);
+        if (runs == null || runs.isEmpty()) {
+            stat.setProfit(0d);
+            stat.setReturnPct(0d);
+            return stat;
+        }
+        double start = valueOrZero(runs.get(0).getStartingAsset());
+        if (start <= 0d) {
+            start = valueOrZero(initialPrincipal);
+        }
+        double end = valueOrZero(runs.get(runs.size() - 1).getEndingAsset());
+        double profit = round2(end - start);
+        stat.setProfit(profit);
+        stat.setReturnPct(start <= 0d ? 0d : round2(profit * 100d / start));
+        return stat;
+    }
+
+    private List<PositionEntity> loadRealPositions(UserEntity user) {
+        return positionMapper.selectList(new LambdaQueryWrapper<PositionEntity>()
+                .eq(PositionEntity::getUserId, user.getId())
+                .orderByDesc(PositionEntity::getUpdatedAt));
+    }
+
+    private SimAccountEntity requireAccount(Long userId) {
+        SimAccountEntity account = getAccount(userId);
+        if (account == null) {
+            throw new NotFoundException("Sim account not initialized");
+        }
+        return account;
+    }
+
+    private SimAccountEntity getAccount(Long userId) {
+        return simAccountMapper.selectOne(new LambdaQueryWrapper<SimAccountEntity>()
+                .eq(SimAccountEntity::getUserId, userId)
+                .last("limit 1"));
+    }
+
+    private void clearAccountData(SimAccountEntity account, Long userId) {
+        List<String> previewIds = new ArrayList<String>();
+        for (Map.Entry<String, PendingPreview> entry : pendingPreviews.entrySet()) {
+            PendingPreview preview = entry.getValue();
+            if (preview == null) {
+                previewIds.add(entry.getKey());
+                continue;
+            }
+            boolean sameUser = userId != null && userId.equals(preview.userId);
+            boolean sameAccount = account != null && account.getId() != null && account.getId().equals(preview.accountId);
+            if (sameUser || sameAccount) {
+                previewIds.add(entry.getKey());
+            }
+        }
+        for (String previewId : previewIds) {
+            pendingPreviews.remove(previewId);
+        }
+        if (account == null || account.getId() == null) {
+            return;
+        }
+        simTradeMapper.delete(new LambdaQueryWrapper<SimTradeEntity>()
+                .eq(SimTradeEntity::getAccountId, account.getId()));
+        simRunMapper.delete(new LambdaQueryWrapper<SimRunEntity>()
+                .eq(SimRunEntity::getAccountId, account.getId()));
+        simPositionMapper.delete(new LambdaQueryWrapper<SimPositionEntity>()
+                .eq(SimPositionEntity::getAccountId, account.getId()));
+        simAccountMapper.deleteById(account.getId());
+    }
+
+    private List<SimPositionEntity> loadSimPositions(Long accountId) {
+        return simPositionMapper.selectList(new LambdaQueryWrapper<SimPositionEntity>()
+                .eq(SimPositionEntity::getAccountId, accountId)
+                .orderByDesc(SimPositionEntity::getUpdatedAt));
+    }
+
+    private List<PositionEntity> toPositionEntities(SimAccountEntity account, List<SimPositionEntity> simPositions) {
+        List<PositionEntity> positions = new ArrayList<PositionEntity>();
+        long seq = 1L;
+        for (SimPositionEntity sim : simPositions) {
+            PositionEntity position = new PositionEntity();
+            position.setId(seq++);
+            position.setUserId(account.getUserId());
+            position.setAssetType(sim.getAssetType());
+            position.setMarket(sim.getMarket());
+            position.setCode(sim.getCode());
+            position.setName(sim.getName());
+            position.setCurrency(sim.getCurrency());
+            position.setUnits(sim.getUnits());
+            position.setAvgCost(sim.getAvgCost());
+            position.setAmount(sim.getAmount());
+            position.setLastBuyDate(sim.getLastBuyDate());
+            positions.add(position);
+        }
+        return positions;
+    }
+
+    private double totalAsset(SimAccountEntity account, List<SimPositionEntity> positions) {
+        return round2(valueOrZero(account.getCashBalance()) + totalMarketValue(positions));
+    }
+
+    private double totalMarketValue(List<SimPositionEntity> positions) {
+        double total = 0d;
+        List<PositionEntity> fakePositions = toPositionEntities(dummyAccount(), positions);
+        for (PositionEntity position : fakePositions) {
+            SnapshotItem snapshot = marketSnapshotService.buildSnapshotForPosition(position);
+            total += valueOrZero(snapshot.getPositionAmount());
+        }
+        return round2(total);
+    }
+
+    private double totalMarketValueFromSnapshots(List<SnapshotItem> snapshots) {
+        double total = 0d;
+        if (snapshots == null) {
+            return total;
+        }
+        for (SnapshotItem snapshot : snapshots) {
+            total += valueOrZero(snapshot.getPositionAmount());
+        }
+        return round2(total);
+    }
+
+    private SimAccountEntity dummyAccount() {
+        SimAccountEntity account = new SimAccountEntity();
+        account.setUserId(0L);
+        account.setCashBalance(0d);
+        return account;
+    }
+
+    protected LocalDate currentDate() {
+        return LocalDate.now();
+    }
+
+    protected LocalTime currentTime() {
+        return LocalTime.now();
+    }
+
+    private void updateRun(SimRunEntity run, String status, String progress) {
+        run.setStatus(status);
+        run.setProgress(progress);
+        simRunMapper.updateById(run);
+    }
+
+    private SimTradeResponse toTradeResponse(SimTradeEntity entity) {
+        SimTradeResponse response = new SimTradeResponse();
+        response.setId(entity.getId());
+        response.setRunId(entity.getRunId());
+        response.setAction(entity.getAction());
+        response.setAssetType(entity.getAssetType());
+        response.setMarket(entity.getMarket());
+        response.setCode(entity.getCode());
+        response.setName(entity.getName());
+        response.setCurrency(entity.getCurrency());
+        response.setUnits(entity.getUnits());
+        response.setPrice(entity.getPrice());
+        response.setAmount(entity.getAmount());
+        response.setTradeDate(entity.getTradeDate());
+        response.setReason(entity.getReason());
+        response.setCreatedAt(entity.getCreatedAt());
+        response.setUpdatedAt(entity.getUpdatedAt());
+        return response;
+    }
+
+    private String normalizeDecisionAction(String action) {
+        String normalized = action == null ? "HOLD" : action.trim().toUpperCase(Locale.US);
+        if (!"BUY".equals(normalized) && !"SELL".equals(normalized) && !"CLOSE".equals(normalized) && !"HOLD".equals(normalized)) {
+            return "HOLD";
+        }
+        return normalized;
+    }
+
+    private String currencyForMarket(String market) {
+        return "US".equalsIgnoreCase(market) ? "USD" : "CNY";
+    }
+
+    private String normalizeCode(String code) {
+        return code == null ? "" : code.trim().toUpperCase(Locale.US);
+    }
+
+    private double score(SnapshotItem snapshot) {
+        double score = 0d;
+        if (snapshot == null) {
+            return score;
+        }
+        if (snapshot.getDayChangePct() != null) {
+            score += snapshot.getDayChangePct();
+        }
+        if (snapshot.getPositionReturnPct() != null) {
+            score += snapshot.getPositionReturnPct() * 0.3d;
+        }
+        return score;
+    }
+
+    private String str(Object value) {
+        return value == null ? "" : value.toString();
+    }
+
+    private Double readDouble(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).doubleValue();
+        }
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(value.toString());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Integer readInt(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.toString());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private List<String> toStringList(Object value) {
+        List<String> items = new ArrayList<String>();
+        if (!(value instanceof List<?>)) {
+            return items;
+        }
+        for (Object item : (List<?>) value) {
+            String text = str(item).trim();
+            if (!text.isEmpty()) {
+                items.add(text);
+            }
+        }
+        return items;
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to write json", e);
+        }
+    }
+
+    private String safeMessage(Exception exception) {
+        return exception == null || exception.getMessage() == null ? "unknown" : exception.getMessage();
+    }
+
+    private String trim(String value) {
+        String text = value == null ? "" : value.trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private String appendReason(String base, String extra) {
+        String left = trim(base);
+        String right = trim(extra);
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        return left + "；" + right;
+    }
+
+    private String buildPricingUnavailableReason(SnapshotItem snapshot) {
+        if (snapshot == null) {
+            return "当前缺少对应行情快照，无法执行模拟交易。";
+        }
+        String label = trim(snapshot.getDisplayValueLabel());
+        if (label == null) {
+            label = trim(snapshot.getValueType());
+        }
+        if (label == null) {
+            return "当前价格口径不适合直接成交，已跳过本次模拟交易。";
+        }
+        return "当前仅拿到“" + label + "”口径，不能视为可成交价格，已跳过本次模拟交易。";
+    }
+
+    private boolean blank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    private double valueOrZero(Double value) {
+        return value == null ? 0d : value.doubleValue();
+    }
+
+    private double round2(double value) {
+        return Math.round(value * 100d) / 100d;
+    }
+
+    private double round4(double value) {
+        return Math.round(value * 10000d) / 10000d;
+    }
+
+    private static class RunContext {
+        private List<SnapshotItem> snapshots = new ArrayList<SnapshotItem>();
+        private NewsResponse news;
+        private Map<String, Object> input = new LinkedHashMap<String, Object>();
+        private Double startingAsset;
+        private Double marketValue;
+    }
+
+    private static class PendingPreview {
+        private String previewId;
+        private Long userId;
+        private Long accountId;
+        private LocalDateTime createdAt;
+        private LocalDateTime expiresAt;
+        private Double startingAsset;
+        private Double cashBalance;
+        private Double marketValue;
+        private String inputJson;
+        private String resultJson;
+        private boolean consumed;
+    }
+}

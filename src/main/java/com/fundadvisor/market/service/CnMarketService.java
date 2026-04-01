@@ -1,0 +1,1021 @@
+package com.fundadvisor.market.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fundadvisor.market.dto.CnFundEstimateRaw;
+import com.fundadvisor.market.dto.CnFundEstimateResponse;
+import com.fundadvisor.market.dto.CnFundTrendPoint;
+import com.fundadvisor.market.dto.CnFundTrendResponse;
+import com.fundadvisor.market.dto.DailyLeaderItem;
+import com.fundadvisor.market.dto.DailyLeadersResponse;
+import com.fundadvisor.market.entity.CnFundEstimateSampleEntity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.WebClient;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.time.DayOfWeek;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+@Service
+public class CnMarketService {
+    private static final Logger log = LoggerFactory.getLogger(CnMarketService.class);
+    private static final int DEFAULT_TREND_POINT_LIMIT = 260;
+    private static final int DAILY_LEADER_LIMIT = 50;
+    private static final int FUND_RANK_SOURCE_LIMIT = 180;
+    private static final ZoneId SHANGHAI_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final LocalTime MORNING_OPEN = LocalTime.of(9, 30);
+    private static final LocalTime MORNING_CLOSE = LocalTime.of(11, 30);
+    private static final LocalTime AFTERNOON_OPEN = LocalTime.of(13, 0);
+    private static final LocalTime AFTERNOON_CLOSE = LocalTime.of(15, 0);
+
+    private final WebClient webClient;
+    private final ObjectMapper objectMapper;
+    private final CnFundEstimateSampleService sampleService;
+
+    private volatile Map<String, String> fundNameCache = null;
+
+    private static final class HistoryPoint {
+        private final String date;
+        private final LocalDateTime dateTime;
+        private final Double value;
+
+        private HistoryPoint(String date, LocalDateTime dateTime, Double value) {
+            this.date = date;
+            this.dateTime = dateTime;
+            this.value = value;
+        }
+
+        public String getDate() {
+            return date;
+        }
+
+        public LocalDateTime getDateTime() {
+            return dateTime;
+        }
+
+        public Double getValue() {
+            return value;
+        }
+    }
+
+    public CnMarketService(ObjectMapper objectMapper, CnFundEstimateSampleService sampleService) {
+        this.webClient = WebClient.builder()
+                .codecs(c -> c.defaultCodecs().maxInMemorySize(10 * 1024 * 1024))
+                .build();
+        this.objectMapper = objectMapper;
+        this.sampleService = sampleService;
+    }
+
+    private static String decodeStrict(byte[] bytes, Charset charset) throws CharacterCodingException {
+        return charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString();
+    }
+
+    private static String readUrlAsString(String url, int timeoutMs, String userAgent, Charset... charsets) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+            conn.setRequestProperty("Referer", "https://fund.eastmoney.com/");
+            if (userAgent != null && !userAgent.isEmpty()) {
+                conn.setRequestProperty("User-Agent", userAgent);
+            }
+
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                log.warn("Failed to read url={}, status={}", url, status);
+                return null;
+            }
+
+            try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    out.write(buf, 0, n);
+                }
+
+                byte[] bytes = out.toByteArray();
+                Charset[] candidates = (charsets == null || charsets.length == 0)
+                        ? new Charset[]{StandardCharsets.UTF_8}
+                        : charsets;
+
+                for (Charset cs : candidates) {
+                    try {
+                        return decodeStrict(bytes, cs);
+                    } catch (CharacterCodingException ignore) {
+                        // try next
+                    }
+                }
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to read url={}", url, e);
+            return null;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignore) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+
+    private static String normalizeUtf8Bom(String s) {
+        if (s == null || s.isEmpty()) return s;
+        if (s.charAt(0) == '\uFEFF') {
+            return s.substring(1);
+        }
+        return s;
+    }
+
+    public String lookupName(String code) {
+        try {
+            Map<String, String> cache = this.fundNameCache;
+            if (cache == null) {
+                cache = loadFundNameMap();
+                this.fundNameCache = cache;
+            }
+            return cache.get(code);
+        } catch (Exception e) {
+            log.warn("Failed to lookup fund name for code={}", code, e);
+            return null;
+        }
+    }
+
+    public String resolveName(String assetType, String code) {
+        if ("cn_fund".equals(assetType)) {
+            return resolveCnFundName(code);
+        }
+        if ("cn_etf".equals(assetType)) {
+            return resolveCnEtfName(code);
+        }
+        throw new IllegalArgumentException("Unsupported asset_type");
+    }
+
+    private String resolveCnFundName(String code) {
+        CnFundEstimateRaw raw = getCnFundEstimateRaw(code);
+        String estimateName = raw == null ? "" : safeTrim(raw.getName());
+        if (!estimateName.isEmpty()) {
+            return estimateName;
+        }
+        String fallback = lookupName(code);
+        return fallback == null ? null : fallback.trim();
+    }
+
+    public String resolveCnEtfNameStrict(String code) {
+        String cleaned = normalizeCnFundCode(code);
+        String name = fetchCnEtfName("0." + cleaned);
+        if (name.isEmpty()) {
+            name = fetchCnEtfName("1." + cleaned);
+        }
+        return name;
+    }
+
+    private String resolveCnEtfName(String code) {
+        String cleaned = normalizeCnFundCode(code);
+        String name = resolveCnEtfNameStrict(cleaned);
+        if (!name.isEmpty()) {
+            return name;
+        }
+        String fallback = lookupName(cleaned);
+        return fallback == null ? null : fallback.trim();
+    }
+
+    private Map<String, String> loadFundNameMap() {
+        String url = "https://fund.eastmoney.com/js/fundcode_search.js";
+        String body = readUrlAsString(url, 10_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+        body = normalizeUtf8Bom(body);
+
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        if (body == null) return map;
+        int start = body.indexOf("[[");
+        int end = body.lastIndexOf("]]");
+        if (start < 0 || end < 0 || end < start) return map;
+        String content = body.substring(start, end + 2);
+        try {
+            JsonNode arr = objectMapper.readTree(content);
+            for (JsonNode item : arr) {
+                if (item.isArray() && item.size() >= 3) {
+                    String fundCode = item.get(0).asText("");
+                    String fundName = item.get(2).asText("");
+                    if (!fundCode.isEmpty() && !fundName.isEmpty()) {
+                        map.put(fundCode, fundName);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to parse fund name list", e);
+        }
+        return map;
+    }
+
+    public List<Double> getCnFundHistory(String code) {
+        List<Double> values = new ArrayList<Double>();
+        for (HistoryPoint point : getCnFundHistorySeries(code)) {
+            if (point.getValue() != null) {
+                values.add(point.getValue());
+            }
+        }
+        return values;
+    }
+
+    private List<HistoryPoint> getCnFundHistorySeries(String code) {
+        String url = "https://fund.eastmoney.com/pingzhongdata/" + code + ".js?v=" + System.currentTimeMillis();
+        List<HistoryPoint> values = new ArrayList<HistoryPoint>();
+        try {
+            String body = readUrlAsString(url, 10_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+            body = normalizeUtf8Bom(body);
+            if (body == null || body.isEmpty()) return values;
+
+            String marker = "Data_netWorthTrend = ";
+            int start = body.indexOf(marker);
+            if (start < 0) {
+                return values;
+            }
+            start += marker.length();
+            int end = body.indexOf(";", start);
+            if (end < 0) {
+                return values;
+            }
+            String content = body.substring(start, end).trim();
+            JsonNode list = objectMapper.readTree(content);
+            if (list.isArray()) {
+                for (JsonNode item : list) {
+                    long ts = item.path("x").asLong(0L);
+                    Double nav = item.path("y").isNumber() ? item.path("y").asDouble() : safeDouble(item.path("y").asText(""));
+                    if (ts <= 0L || nav == null) {
+                        continue;
+                    }
+                    LocalDateTime dt = LocalDateTime.ofInstant(Instant.ofEpochMilli(ts), SHANGHAI_ZONE);
+                    values.add(new HistoryPoint(dt.toLocalDate().toString(), dt, nav));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to parse CN fund history for code={}", code, e);
+        }
+        return values;
+    }
+
+    public Double getCnFundEstimateChange(String code) {
+        CnFundEstimateRaw raw = getCnFundEstimateRaw(code);
+        if (raw == null) return null;
+        return safeDouble(raw.getGszzl());
+    }
+
+    public CnFundEstimateResponse getCnFundEstimate(String code) {
+        String cleaned = normalizeCnFundCode(code);
+        CnFundEstimateRaw raw = getCnFundEstimateRaw(cleaned);
+        if (raw == null) {
+            throw new IllegalArgumentException("未获取到估值数据");
+        }
+
+        CnFundEstimateResponse resp = new CnFundEstimateResponse();
+        resp.setCode(cleaned);
+        String name = safeTrim(raw.getName());
+        if (name.isEmpty()) {
+            String fallback = lookupName(cleaned);
+            name = fallback == null ? "" : fallback.trim();
+        }
+        resp.setName(name.isEmpty() ? cleaned : name);
+        resp.setLastNavDate(raw.getJzrq());
+        resp.setLastNav(safeDouble(raw.getDwjz()));
+        resp.setEstimateNav(safeDouble(raw.getGsz()));
+        resp.setEstimateChangePct(safeDouble(raw.getGszzl()));
+        resp.setEstimateTime(raw.getGztime());
+        return resp;
+    }
+
+    public DailyLeadersResponse getDailyLeaders() {
+        DailyLeadersResponse response = new DailyLeadersResponse();
+        List<DailyLeaderItem> items = fetchFullMarketFundLeaders();
+        response.setGainers(topFundLeaders(items, true));
+        response.setLosers(topFundLeaders(items, false));
+        response.setUpdatedAt(LocalDateTime.now());
+        return response;
+    }
+
+    private List<DailyLeaderItem> fetchFullMarketFundLeaders() {
+        List<DailyLeaderItem> items = new ArrayList<DailyLeaderItem>();
+        items.addAll(fetchFullMarketOpenFunds());
+        items.addAll(fetchFullMarketEtfs());
+        return items;
+    }
+
+    private List<DailyLeaderItem> fetchFullMarketOpenFunds() {
+        String script = readUrlAsString("https://fund.eastmoney.com/js/fundcode_search.js", 12_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+        script = normalizeUtf8Bom(script);
+        List<DailyLeaderItem> items = new ArrayList<DailyLeaderItem>();
+        if (script == null || script.isEmpty()) {
+            return items;
+        }
+        int start = script.indexOf("[[");
+        int end = script.lastIndexOf("]] ");
+        if (end < 0) {
+            end = script.lastIndexOf("]]");
+        }
+        if (start < 0 || end < 0 || end < start) {
+            return items;
+        }
+        try {
+            JsonNode arr = objectMapper.readTree(script.substring(start, end + 2));
+            int limit = Math.min(arr.size(), FUND_RANK_SOURCE_LIMIT);
+            for (int i = 0; i < limit; i++) {
+                JsonNode item = arr.get(i);
+                if (item == null || !item.isArray() || item.size() < 4) {
+                    continue;
+                }
+                String code = safeTrim(item.get(0).asText(""));
+                String type = safeTrim(item.get(3).asText(""));
+                if (code.isEmpty() || type.contains("货币") || type.contains("理财")) {
+                    continue;
+                }
+                CnFundEstimateRaw raw = getCnFundEstimateRaw(code);
+                DailyLeaderItem leader = mapOpenFundLeader(code, raw, type);
+                if (leader != null) {
+                    items.add(leader);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to build full-market open fund leaders", e);
+        }
+        return items;
+    }
+
+    private DailyLeaderItem mapOpenFundLeader(String code, CnFundEstimateRaw raw, String type) {
+        if (raw == null) {
+            return null;
+        }
+        Double pct = safeDouble(raw.getGszzl());
+        if (pct == null) {
+            return null;
+        }
+        DailyLeaderItem item = new DailyLeaderItem();
+        item.setCode(code);
+        item.setName(resolveLeaderName(code, raw));
+        item.setMarket("CN");
+        item.setAssetTag(type == null || type.isEmpty() ? "基金" : type);
+        item.setLatestPrice(round4Nullable(safeDouble(raw.getGsz())));
+        item.setChangePct(round2(pct));
+        item.setTradeDate(safeTrim(raw.getGztime()));
+        return item;
+    }
+
+    private List<DailyLeaderItem> fetchFullMarketEtfs() {
+        List<DailyLeaderItem> items = new ArrayList<DailyLeaderItem>();
+        items.addAll(fetchEtfLeadersByBoard("b:MK0021", "ETF"));
+        items.addAll(fetchEtfLeadersByBoard("b:MK0022", "ETF"));
+        return items;
+    }
+
+    private List<DailyLeaderItem> fetchEtfLeadersByBoard(String boardCode, String assetTag) {
+        List<DailyLeaderItem> items = new ArrayList<DailyLeaderItem>();
+        String url = "https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=" + FUND_RANK_SOURCE_LIMIT
+                + "&po=1&np=1&fltt=2&invt=2&fid=f3&fs=" + boardCode
+                + "&fields=f2,f3,f12,f14";
+        try {
+            String body = webClient.get().uri(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .retrieve().bodyToMono(String.class)
+                    .block(Duration.ofSeconds(10));
+            if (body == null || body.isEmpty()) {
+                return items;
+            }
+            JsonNode list = objectMapper.readTree(body).path("data").path("diff");
+            if (!list.isArray()) {
+                return items;
+            }
+            for (JsonNode node : list) {
+                String code = safeTrim(node.path("f12").asText(""));
+                String name = safeTrim(node.path("f14").asText(""));
+                Double latestPrice = safeDouble(node.path("f2").asText(""));
+                Double changePct = safeDouble(node.path("f3").asText(""));
+                if (code.isEmpty() || name.isEmpty() || changePct == null) {
+                    continue;
+                }
+                DailyLeaderItem item = new DailyLeaderItem();
+                item.setCode(code);
+                item.setName(name);
+                item.setMarket("CN");
+                item.setAssetTag(assetTag);
+                item.setLatestPrice(round4Nullable(latestPrice));
+                item.setChangePct(round2(changePct));
+                item.setTradeDate(LocalDate.now(SHANGHAI_ZONE).toString());
+                items.add(item);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to fetch ETF leaders for board={}", boardCode, e);
+        }
+        return items;
+    }
+
+    private String resolveLeaderName(String code, CnFundEstimateRaw raw) {
+        String fromRaw = safeTrim(raw == null ? null : raw.getName());
+        if (!fromRaw.isEmpty()) {
+            return fromRaw;
+        }
+        String fallback = lookupName(code);
+        return fallback == null || fallback.trim().isEmpty() ? code : fallback.trim();
+    }
+
+    private List<DailyLeaderItem> topFundLeaders(List<DailyLeaderItem> items, boolean gainers) {
+        List<DailyLeaderItem> filtered = new ArrayList<DailyLeaderItem>();
+        if (items == null) {
+            return filtered;
+        }
+        Map<String, DailyLeaderItem> deduped = new LinkedHashMap<String, DailyLeaderItem>();
+        for (DailyLeaderItem item : items) {
+            Double pct = item == null ? null : item.getChangePct();
+            String key = item == null ? "" : safeTrim(item.getCode()) + "|" + safeTrim(item.getAssetTag());
+            if (pct == null || key.isEmpty()) {
+                continue;
+            }
+            if (gainers && pct <= 0) {
+                continue;
+            }
+            if (!gainers && pct >= 0) {
+                continue;
+            }
+            if (!deduped.containsKey(key)) {
+                deduped.put(key, item);
+            }
+        }
+        filtered.addAll(deduped.values());
+        Collections.sort(filtered, new Comparator<DailyLeaderItem>() {
+            @Override
+            public int compare(DailyLeaderItem a, DailyLeaderItem b) {
+                Double left = a == null ? null : a.getChangePct();
+                Double right = b == null ? null : b.getChangePct();
+                if (left == null && right == null) return 0;
+                if (left == null) return 1;
+                if (right == null) return -1;
+                return gainers ? Double.compare(right, left) : Double.compare(left, right);
+            }
+        });
+        if (filtered.size() > DAILY_LEADER_LIMIT) {
+            filtered = new ArrayList<DailyLeaderItem>(filtered.subList(0, DAILY_LEADER_LIMIT));
+        }
+        for (int i = 0; i < filtered.size(); i++) {
+            filtered.get(i).setRank(i + 1);
+        }
+        return filtered;
+    }
+
+    private String resolveFundLeaderName(CnFundEstimateSampleEntity sample) {
+        String name = safeTrim(sample == null ? null : sample.getFundName());
+        if (!name.isEmpty()) {
+            return name;
+        }
+        String fallback = lookupName(sample == null ? null : sample.getFundCode());
+        return fallback == null || fallback.trim().isEmpty() ? safeTrim(sample == null ? null : sample.getFundCode()) : fallback.trim();
+    }
+
+    public CnFundTrendResponse getCnFundTrend(String code) {
+        String cleaned = normalizeCnFundCode(code);
+        List<HistoryPoint> history = getCnFundHistorySeries(cleaned);
+        CnFundEstimateRaw raw = getCnFundEstimateRaw(cleaned);
+        List<CnFundEstimateSampleEntity> intradaySamples = resolveIntradaySamples(cleaned, raw);
+
+        String name = resolveTrendName(cleaned, raw);
+        List<CnFundTrendPoint> historyPoints = buildHistoryTrendPoints(history, raw, DEFAULT_TREND_POINT_LIMIT);
+        List<CnFundTrendPoint> intradayPoints = buildIntradayTrendPoints(intradaySamples);
+        if (historyPoints.isEmpty() && intradayPoints.isEmpty()) {
+            throw new IllegalArgumentException("未获取到走势数据");
+        }
+
+        HistoryPoint latestHistory = history.isEmpty() ? null : history.get(history.size() - 1);
+        CnFundTrendResponse response = new CnFundTrendResponse();
+        response.setCode(cleaned);
+        response.setName(name.isEmpty() ? cleaned : name);
+        response.setTradeDate(resolveTradeDate(raw, intradaySamples, latestHistory));
+        response.setLastNavDate(resolveLastNavDate(raw, latestHistory));
+        response.setLastNav(resolveLastNav(raw, latestHistory));
+        response.setEstimateTime(raw == null ? null : safeTrim(raw.getGztime()));
+        response.setEstimateNav(raw == null ? null : round4Nullable(safeDouble(raw.getGsz())));
+        response.setEstimateChangePct(raw == null ? null : safeDouble(raw.getGszzl()));
+        response.setMarketStatus(resolveMarketStatus(response.getTradeDate()));
+        response.setIntradayAvailable(!intradayPoints.isEmpty());
+        response.setIntradaySampleCount(intradayPoints.size());
+        response.setIntradayPoints(intradayPoints);
+        response.setHistoryPoints(historyPoints);
+        response.setPoints(historyPoints);
+        return response;
+    }
+
+    /**
+     * 获取CN基金估值原始字段（来自 1234567 fundgz）
+     */
+    public CnFundEstimateRaw getCnFundEstimateRaw(String code) {
+        String url = "https://fundgz.1234567.com.cn/js/" + code + ".js";
+        String body = readUrlAsString(url, 8_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+        if (body == null) return null;
+        body = normalizeUtf8Bom(body);
+        try {
+            int start = body.indexOf('{');
+            int end = body.lastIndexOf('}');
+            if (start < 0 || end < 0) return null;
+            return objectMapper.readValue(body.substring(start, end + 1), CnFundEstimateRaw.class);
+        } catch (Exception e) {
+            log.warn("Failed to get CN fund estimate raw for code={}", code, e);
+            return null;
+        }
+    }
+
+    /**
+     * 获取CN ETF实时行情（最新价和涨跌幅）
+     */
+    public Map<String, Double> getCnEtfSpot(String code) {
+        Map<String, Double> result = new LinkedHashMap<String, Double>();
+        JsonNode data = fetchCnEtfQuoteData(code, "f43,f170");
+        if (data == null) {
+            return result;
+        }
+
+        Double price = safeDouble(data.path("f43").asText(""));
+        Double changePct = safeDouble(data.path("f170").asText(""));
+        if (price != null) result.put("price", price / 1000.0);
+        if (changePct != null) result.put("changePct", changePct / 100.0);
+        return result;
+    }
+
+    private JsonNode fetchCnEtfQuoteData(String code, String fields) {
+        JsonNode data = fetchCnEtfQuoteDataBySecid("0." + code, fields);
+        if (data == null) {
+            data = fetchCnEtfQuoteDataBySecid("1." + code, fields);
+        }
+        return data;
+    }
+
+    private JsonNode fetchCnEtfQuoteDataBySecid(String secid, String fields) {
+        String url = "https://push2.eastmoney.com/api/qt/stock/get?secid=" + secid
+                + "&fields=" + fields + "&ut=fa5fd1943c7b386f172d6893dbbd1";
+        try {
+            String body = webClient.get().uri(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .retrieve().bodyToMono(String.class)
+                    .block(Duration.ofSeconds(8));
+            if (body == null) {
+                return null;
+            }
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode data = root.path("data");
+            if (data.isMissingNode() || data.isNull()) {
+                return null;
+            }
+            return data;
+        } catch (Exception e) {
+            log.warn("Failed to get CN ETF quote for secid={}", secid, e);
+            return null;
+        }
+    }
+
+    private String fetchCnEtfName(String secid) {
+        JsonNode data = fetchCnEtfQuoteDataBySecid(secid, "f58");
+        if (data == null) {
+            return "";
+        }
+        return safeTrim(data.path("f58").asText(""));
+    }
+
+    /**
+     * 获取CN ETF历史收盘价
+     */
+    public List<Double> getCnEtfHistory(String code) {
+        List<Double> values = fetchEtfKline("0." + code);
+        if (values.isEmpty()) {
+            values = fetchEtfKline("1." + code);
+        }
+        return values;
+    }
+
+    private List<Double> fetchEtfKline(String secid) {
+        String url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=" + secid
+                + "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=1&end=20500101&lmt=300"
+                + "&ut=fa5fd1943c7b386f172d6893dbbd1";
+        List<Double> values = new ArrayList<Double>();
+        try {
+            String body = webClient.get().uri(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .retrieve().bodyToMono(String.class)
+                    .block(Duration.ofSeconds(10));
+            if (body == null) return values;
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode klines = root.path("data").path("klines");
+            if (klines.isArray()) {
+                for (JsonNode line : klines) {
+                    String[] parts = line.asText("").split(",");
+                    if (parts.length >= 3) {
+                        Double close = safeDouble(parts[2]);
+                        if (close != null) values.add(close);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to get ETF kline for secid={}", secid, e);
+        }
+        return values;
+    }
+
+    public Map<String, Object> getMarketSnapshot(String assetType, String code, String name) {
+        String resolvedName = safeTrim(name);
+        if (resolvedName.isEmpty()) {
+            String lookedUp = resolveName(assetType, code);
+            resolvedName = (lookedUp != null && !lookedUp.isEmpty()) ? lookedUp : code;
+        }
+
+        Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
+        snapshot.put("code", code);
+        snapshot.put("name", resolvedName);
+        snapshot.put("asset_type", assetType);
+        snapshot.put("market", "CN");
+        snapshot.put("currency", "CNY");
+        snapshot.put("updated_at", LocalDateTime.now());
+
+        if ("cn_etf".equals(assetType)) {
+            Map<String, Double> spot = getCnEtfSpot(code);
+            Double latestPrice = spot.get("price");
+            Double dayChangePct = spot.get("changePct");
+            snapshot.put("latest_price_or_nav", latestPrice);
+            snapshot.put("day_change_pct", dayChangePct);
+
+            List<Double> history = getCnEtfHistory(code);
+            Map<String, Double> returns = calcPeriodReturns(history);
+            snapshot.putAll(returns);
+            snapshot.put("data_source", "eastmoney_etf");
+            snapshot.put("value_type", "realtime_price");
+            snapshot.put("change_type", "market_change");
+            snapshot.put("display_value_label", "场内实时价");
+            snapshot.put("display_change_label", "实时涨跌");
+            snapshot.put("data_source_label", "东方财富 ETF 行情");
+            snapshot.put("data_disclaimer", "中国 ETF 使用场内实时价格与涨跌幅。非交易时段显示最近一次可用行情。");
+            snapshot.put("reference_date", null);
+            snapshot.put("possibly_delayed", Boolean.FALSE);
+            snapshot.put("pricing_usable_for_trade", latestPrice != null && latestPrice > 0d);
+        } else {
+            List<HistoryPoint> historySeries = getCnFundHistorySeries(code);
+            List<Double> history = toHistoryValues(historySeries);
+            HistoryPoint latestHistory = historySeries.isEmpty() ? null : historySeries.get(historySeries.size() - 1);
+            CnFundEstimateRaw raw = getCnFundEstimateRaw(code);
+            List<CnFundEstimateSampleEntity> intradaySamples = resolveIntradaySamples(code, raw);
+            boolean hasIntradayTrend = !intradaySamples.isEmpty();
+            Double lastNav = resolveLastNav(raw, latestHistory);
+            Double estimateNav = raw == null ? null : safeDouble(raw.getGsz());
+            Double estimateChange = raw == null ? null : safeDouble(raw.getGszzl());
+            boolean estimateChangeAvailable = estimateChange != null;
+            String lastNavDate = resolveLastNavDate(raw, latestHistory);
+            Double lastNavChangePct = calcLatestHistoryChangePct(historySeries);
+
+            if (estimateNav != null) {
+                snapshot.put("latest_price_or_nav", round4Nullable(estimateNav));
+                snapshot.put("day_change_pct", estimateChangeAvailable ? estimateChange : null);
+                snapshot.put("data_source", "eastmoney_fund_estimate");
+                snapshot.put("value_type", "estimate_nav");
+                snapshot.put("change_type", estimateChangeAvailable ? "estimate_change" : "none");
+                snapshot.put("display_value_label", "预估净值");
+                snapshot.put("display_change_label", estimateChangeAvailable ? "预估涨跌" : "暂无预估涨跌");
+                snapshot.put("data_source_label", hasIntradayTrend ? "天天基金盘中估值" : "天天基金单点估值");
+                snapshot.put("data_disclaimer", estimateChangeAvailable
+                        ? (hasIntradayTrend
+                        ? "中国基金盘中展示的是第三方预估净值，仅供参考；正式净值以基金公司披露为准。"
+                        : "当前展示的是第三方基金单点预估净值与预估涨跌，仅供参考；正式净值以基金公司披露为准。")
+                        : "当前拿到基金预估净值，但未获取到可用的预估涨跌，因此不展示今日涨跌参考。正式净值以基金公司披露为准。");
+                snapshot.put("reference_date", safeTrim(raw.getGztime()));
+                snapshot.put("possibly_delayed", Boolean.FALSE);
+                snapshot.put("pricing_usable_for_trade", Boolean.TRUE);
+            } else if (lastNav != null) {
+                snapshot.put("latest_price_or_nav", round4Nullable(lastNav));
+                snapshot.put("day_change_pct", null);
+                snapshot.put("data_source", "eastmoney_fund");
+                snapshot.put("value_type", "official_nav");
+                snapshot.put("change_type", "none");
+                snapshot.put("display_value_label", "上一净值");
+                snapshot.put("display_change_label", "暂无当日涨跌");
+                snapshot.put("data_source_label", "基金历史净值");
+                snapshot.put("data_disclaimer", "当前仅获取到基金最近一次已披露净值，未获取到盘中估值，因此不展示今日涨跌参考。");
+                snapshot.put("reference_date", lastNavDate);
+                snapshot.put("possibly_delayed", Boolean.FALSE);
+                snapshot.put("pricing_usable_for_trade", Boolean.FALSE);
+            } else {
+                snapshot.put("latest_price_or_nav", null);
+                snapshot.put("day_change_pct", null);
+                snapshot.put("data_source", "fallback");
+                snapshot.put("value_type", "fallback_cost");
+                snapshot.put("change_type", "none");
+                snapshot.put("display_value_label", "兜底成本");
+                snapshot.put("display_change_label", "暂无当日涨跌");
+                snapshot.put("data_source_label", "系统兜底");
+                snapshot.put("data_disclaimer", "当前未获取到基金估值或官方净值，页面只能使用兜底显示值，不代表真实行情。");
+                snapshot.put("reference_date", null);
+                snapshot.put("possibly_delayed", Boolean.FALSE);
+                snapshot.put("pricing_usable_for_trade", Boolean.FALSE);
+            }
+
+            List<Double> returnSeries = buildHistoryReturnSeries(historySeries, raw);
+            Map<String, Double> returns = calcPeriodReturns(returnSeries);
+            snapshot.putAll(returns);
+            snapshot.put("last_nav", round4Nullable(lastNav));
+            snapshot.put("last_nav_date", lastNavDate);
+            snapshot.put("last_nav_change_pct", round2Nullable(lastNavChangePct));
+            snapshot.put("estimate_nav", round4Nullable(estimateNav));
+            snapshot.put("estimate_time", raw == null ? null : safeTrim(raw.getGztime()));
+        }
+
+        return snapshot;
+    }
+
+    public static Map<String, Double> calcPeriodReturns(List<Double> values) {
+        Map<String, Double> result = new LinkedHashMap<String, Double>();
+        result.put("return_1w", calcReturn(values, 5));
+        result.put("return_1m", calcReturn(values, 21));
+        result.put("return_3m", calcReturn(values, 63));
+        result.put("return_6m", calcReturn(values, 126));
+        result.put("return_1y", calcReturn(values, 252));
+        return result;
+    }
+
+    private List<CnFundEstimateSampleEntity> resolveIntradaySamples(String code, CnFundEstimateRaw raw) {
+        LocalDate today = LocalDate.now(SHANGHAI_ZONE);
+        LocalDate tradeDate = resolveTradeDateValue(raw);
+        if (tradeDate == null) {
+            CnFundEstimateSampleEntity latest = sampleService.getLatestSample(code);
+            if (latest != null && today.equals(latest.getTradeDate())) {
+                tradeDate = latest.getTradeDate();
+            }
+        }
+        if (tradeDate == null || !today.equals(tradeDate)) {
+            return new ArrayList<CnFundEstimateSampleEntity>();
+        }
+        List<CnFundEstimateSampleEntity> samples = sampleService.listIntradaySamples(code, tradeDate);
+        CnFundEstimateSampleEntity liveEntity = sampleService.buildEntity(code, raw == null ? null : raw.getName(), raw);
+        if (liveEntity != null) {
+            if (samples.isEmpty() || isLaterThanLastSample(liveEntity, samples.get(samples.size() - 1))) {
+                samples.add(liveEntity);
+            }
+        }
+        return samples;
+    }
+
+    private boolean isLaterThanLastSample(CnFundEstimateSampleEntity candidate, CnFundEstimateSampleEntity last) {
+        if (candidate == null) {
+            return false;
+        }
+        if (last == null || last.getEstimateTime() == null) {
+            return true;
+        }
+        return candidate.getEstimateTime() != null && candidate.getEstimateTime().isAfter(last.getEstimateTime());
+    }
+
+    private String resolveTrendName(String cleanedCode, CnFundEstimateRaw raw) {
+        String name = raw == null ? "" : safeTrim(raw.getName());
+        if (name.isEmpty()) {
+            String fallback = lookupName(cleanedCode);
+            name = fallback == null ? "" : fallback.trim();
+        }
+        return name;
+    }
+
+    private List<CnFundTrendPoint> buildHistoryTrendPoints(List<HistoryPoint> history, CnFundEstimateRaw raw, int pointLimit) {
+        List<CnFundTrendPoint> points = new ArrayList<CnFundTrendPoint>();
+        Double estimateNav = raw == null ? null : safeDouble(raw.getGsz());
+        int maxPoints = pointLimit <= 0 ? Integer.MAX_VALUE : pointLimit;
+        int historyLimit = estimateNav != null ? Math.max(maxPoints - 1, 0) : maxPoints;
+
+        if (historyLimit > 0 && history != null && !history.isEmpty()) {
+            int start = Math.max(0, history.size() - historyLimit);
+            for (int i = start; i < history.size(); i++) {
+                HistoryPoint curr = history.get(i);
+                if (curr.getValue() == null) {
+                    continue;
+                }
+                points.add(buildPoint(curr.getDateTime(), round4(curr.getValue()), false));
+            }
+        }
+
+        if (estimateNav != null) {
+            LocalDateTime estimateTime = sampleService.parseEstimateTime(raw == null ? null : raw.getGztime());
+            if (estimateTime == null) {
+                estimateTime = history != null && !history.isEmpty() ? history.get(history.size() - 1).getDateTime() : null;
+            }
+            if (estimateTime != null) {
+                points.add(buildPoint(estimateTime, round4(estimateNav), true));
+            }
+        }
+        return points;
+    }
+
+    private List<CnFundTrendPoint> buildIntradayTrendPoints(List<CnFundEstimateSampleEntity> samples) {
+        List<CnFundTrendPoint> points = new ArrayList<CnFundTrendPoint>();
+        if (samples == null) {
+            return points;
+        }
+        for (CnFundEstimateSampleEntity sample : samples) {
+            if (sample == null || sample.getEstimateTime() == null || sample.getEstimateNav() == null) {
+                continue;
+            }
+            points.add(buildPoint(sample.getEstimateTime(), round4(sample.getEstimateNav()), true));
+        }
+        return points;
+    }
+
+    private CnFundTrendPoint buildPoint(LocalDateTime dateTime, Double value, boolean estimated) {
+        CnFundTrendPoint point = new CnFundTrendPoint();
+        if (dateTime != null) {
+            point.setDate(dateTime.toLocalDate().toString());
+            point.setTime(dateTime.toLocalTime().withSecond(0).withNano(0).toString());
+            point.setTimestampMs(dateTime.atZone(SHANGHAI_ZONE).toInstant().toEpochMilli());
+        }
+        point.setValue(value);
+        point.setEstimated(estimated);
+        return point;
+    }
+
+    private LocalDate resolveTradeDateValue(CnFundEstimateRaw raw) {
+        LocalDateTime estimateTime = sampleService.parseEstimateTime(raw == null ? null : raw.getGztime());
+        return estimateTime == null ? null : estimateTime.toLocalDate();
+    }
+
+    private String resolveTradeDate(CnFundEstimateRaw raw, List<CnFundEstimateSampleEntity> samples, HistoryPoint latestHistory) {
+        LocalDate tradeDate = resolveTradeDateValue(raw);
+        if (tradeDate != null) {
+            return tradeDate.toString();
+        }
+        if (samples != null && !samples.isEmpty() && samples.get(samples.size() - 1).getTradeDate() != null) {
+            return samples.get(samples.size() - 1).getTradeDate().toString();
+        }
+        return latestHistory == null ? null : latestHistory.getDate();
+    }
+
+    private String resolveLastNavDate(CnFundEstimateRaw raw, HistoryPoint latestHistory) {
+        String fromRaw = safeTrim(raw == null ? null : raw.getJzrq());
+        if (!fromRaw.isEmpty()) {
+            return fromRaw;
+        }
+        return latestHistory == null ? null : latestHistory.getDate();
+    }
+
+    private Double resolveLastNav(CnFundEstimateRaw raw, HistoryPoint latestHistory) {
+        Double rawLastNav = raw == null ? null : safeDouble(raw.getDwjz());
+        if (rawLastNav != null) {
+            return round4(rawLastNav);
+        }
+        return latestHistory == null || latestHistory.getValue() == null ? null : round4(latestHistory.getValue());
+    }
+
+    private Double calcLatestHistoryChangePct(List<HistoryPoint> historySeries) {
+        if (historySeries == null || historySeries.size() < 2) {
+            return null;
+        }
+        HistoryPoint latest = historySeries.get(historySeries.size() - 1);
+        HistoryPoint previous = historySeries.get(historySeries.size() - 2);
+        if (latest == null || previous == null || latest.getValue() == null || previous.getValue() == null || previous.getValue() == 0d) {
+            return null;
+        }
+        return ((latest.getValue() / previous.getValue()) - 1.0) * 100.0;
+    }
+
+    private String resolveMarketStatus(String tradeDateText) {
+        LocalDate today = LocalDate.now(SHANGHAI_ZONE);
+        if (tradeDateText == null || tradeDateText.isEmpty()) {
+            return isTradingNow(today) ? "trading" : "closed";
+        }
+        try {
+            LocalDate tradeDate = LocalDate.parse(tradeDateText);
+            if (!tradeDate.equals(today)) {
+                return isWeekend(tradeDate) ? "holiday" : "closed";
+            }
+            return isTradingNow(today) ? "trading" : "closed";
+        } catch (Exception ignored) {
+            return "closed";
+        }
+    }
+
+    private boolean isTradingNow(LocalDate today) {
+        if (isWeekend(today)) {
+            return false;
+        }
+        LocalTime current = ZonedDateTime.now(SHANGHAI_ZONE).toLocalTime();
+        return (!current.isBefore(MORNING_OPEN) && !current.isAfter(MORNING_CLOSE))
+                || (!current.isBefore(AFTERNOON_OPEN) && !current.isAfter(AFTERNOON_CLOSE));
+    }
+
+    private boolean isWeekend(LocalDate date) {
+        DayOfWeek dayOfWeek = date.getDayOfWeek();
+        return dayOfWeek == DayOfWeek.SATURDAY || dayOfWeek == DayOfWeek.SUNDAY;
+    }
+
+    private List<Double> buildHistoryReturnSeries(List<HistoryPoint> historySeries, CnFundEstimateRaw raw) {
+        List<Double> values = toHistoryValues(historySeries);
+        Double estimateNav = raw == null ? null : safeDouble(raw.getGsz());
+        if (estimateNav != null) {
+            values.add(round4(estimateNav));
+        }
+        return values;
+    }
+
+    private List<Double> toHistoryValues(List<HistoryPoint> historySeries) {
+        List<Double> values = new ArrayList<Double>();
+        if (historySeries == null) {
+            return values;
+        }
+        for (HistoryPoint point : historySeries) {
+            if (point != null && point.getValue() != null) {
+                values.add(point.getValue());
+            }
+        }
+        return values;
+    }
+
+    private static Double calcReturn(List<Double> values, int offset) {
+        if (values == null || values.size() <= offset) return null;
+        Double latest = values.get(values.size() - 1);
+        Double base = values.get(values.size() - 1 - offset);
+        if (latest == null || base == null || base == 0.0) return null;
+        return Math.round((latest / base - 1.0) * 10000.0) / 100.0;
+    }
+
+    private String normalizeCnFundCode(String code) {
+        String cleaned = safeTrim(code).replaceAll("\\s+", "");
+        if (cleaned.isEmpty()) {
+            throw new IllegalArgumentException("code is required");
+        }
+        if (!cleaned.matches("\\d{6}")) {
+            throw new IllegalArgumentException("Invalid fund code");
+        }
+        return cleaned;
+    }
+
+    private static Double safeDouble(String value) {
+        if (value == null || value.isEmpty() || "null".equalsIgnoreCase(value) || "--".equals(value) || "nan".equalsIgnoreCase(value)) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(value);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static Double round2(double value) {
+        return Math.round(value * 100.0) / 100.0;
+    }
+
+    private static Double round2Nullable(Double value) {
+        return value == null ? null : round2(value);
+    }
+
+    private static Double round4(double value) {
+        return Math.round(value * 10000.0) / 10000.0;
+    }
+
+    private static Double round4Nullable(Double value) {
+        return value == null ? null : round4(value);
+    }
+
+    private static Double normalizePrice(Double value) {
+        return value == null ? null : round2(value / 100.0);
+    }
+
+    private static Double normalizePercent(Double value) {
+        return value == null ? null : round2(value / 100.0);
+    }
+
+    private static Double normalizeTurnover(Double value) {
+        return value == null ? null : round2(value / 100000000.0);
+    }
+
+    private static String safeTrim(String value) {
+        return value == null ? "" : value.trim();
+    }
+}
