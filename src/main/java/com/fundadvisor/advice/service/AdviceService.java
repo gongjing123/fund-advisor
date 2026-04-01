@@ -36,9 +36,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 
@@ -204,7 +206,7 @@ public class AdviceService {
                 });
                 flushTaskTrace(task, traceState, false);
                 updateTaskStage(task, "running", "parsing_result", "整理模型结果...");
-                result = mergeWithRuleResult(convertLlmResult(llmResult), ruleResult);
+                result = mergeWithRuleResult(convertLlmResult(llmResult), ruleResult, candidates);
                 provider = "llm";
                 providerDetail = "已使用增强组合上下文生成建议，并自动补齐缺失字段";
                 completionProgress = "已完成";
@@ -258,12 +260,15 @@ public class AdviceService {
         sb.append("6. evidence 和 fit_tags 都必须是短字符串数组，建议 1-4 条\n");
         sb.append("7. 如果暂无合适新增标的，new_position_advice 返回空数组\n");
         sb.append("8. action 只能从 继续持有、继续观察、控制仓位、逢高减仓、暂不操作 中选择最合适的一项\n");
-        sb.append("9. overall_market_view 和 risk_warning 必须简洁具体，禁止空话；若 data_quality 显示 fallback 或缺失数据，语气要更保守\n\n");
+        sb.append("9. overall_market_view 和 risk_warning 必须简洁具体，禁止空话；若 data_quality 显示 fallback 或缺失数据，语气要更保守\n");
+        sb.append("10. 对于 market=CN 的 new_position_advice，只能推荐普通用户无需证券开户、可在支付宝等场外渠道直接购买的公募基金；asset_type 必须为 cn_fund\n");
+        sb.append("11. 严禁推荐中国 ETF、LOF、场内基金或任何需要证券账户才能买入的中国标的；如果中国候选里没有合适标的，宁可返回空数组，也不要凑数输出不合规建议\n\n");
         sb.append("决策原则：\n");
         sb.append("- 先看组合结构，再看单只持仓强弱，最后才看是否有新增机会\n");
         sb.append("- 如果当前组合已经明显偏某一主题，不要再建议加仓同方向高相关资产\n");
         sb.append("- 如果新闻与走势冲突，以仓位控制和风险分散优先\n");
         sb.append("- 如果候选池里是防守型/宽基资产，且当前组合偏成长、偏主题，可适当提高其优先级\n");
+        sb.append("- 对中国新增建议，优先从候选池中选择可直接场外申购的公募基金，不要把场内交易品种当作可执行方案\n");
         sb.append("- 尽量使用输入里已有的数值和证据，不要凭空编造标的、市场、仓位和收益数据\n");
         sb.append("- decision_basis 要聚焦本次建议最关键的组合依据；data_quality_notes 要明确说明 fallback、缺失数据、新闻覆盖和快照时间\n\n");
         sb.append("以下是结构化输入：\n");
@@ -900,9 +905,10 @@ public class AdviceService {
         return "等待确认";
     }
 
-    private DailyAdviceResult mergeWithRuleResult(DailyAdviceResult llmResult, DailyAdviceResult ruleResult) {
+    private DailyAdviceResult mergeWithRuleResult(DailyAdviceResult llmResult, DailyAdviceResult ruleResult, List<Map<String, Object>> candidates) {
         if (llmResult == null) {
-            return ruleResult;
+            DailyAdviceResult filteredRuleResult = filterCnNewPositionAdvice(ruleResult, candidates);
+            return filteredRuleResult == null ? ruleResult : filteredRuleResult;
         }
         if (llmResult.getHoldingAdvice() == null || llmResult.getHoldingAdvice().isEmpty()) {
             llmResult.setHoldingAdvice(ruleResult.getHoldingAdvice());
@@ -939,7 +945,45 @@ public class AdviceService {
         }
         fillHoldingAdviceDefaults(llmResult.getHoldingAdvice(), ruleResult.getHoldingAdvice());
         fillCandidateAdviceDefaults(llmResult.getNewPositionAdvice(), ruleResult.getNewPositionAdvice());
-        return llmResult;
+        return filterCnNewPositionAdvice(llmResult, candidates);
+    }
+
+    private DailyAdviceResult filterCnNewPositionAdvice(DailyAdviceResult result, List<Map<String, Object>> candidates) {
+        if (result == null || result.getNewPositionAdvice() == null) {
+            return result;
+        }
+        Set<String> allowedCnFundCodes = new LinkedHashSet<String>();
+        if (candidates != null) {
+            for (Map<String, Object> candidate : candidates) {
+                if (candidate == null) {
+                    continue;
+                }
+                String market = normalizeValue(str(candidate.get("market")), "");
+                String assetType = normalizeValue(str(candidate.get("asset_type")), "");
+                String code = normalizeValue(str(candidate.get("code")), "");
+                if ("CN".equalsIgnoreCase(market) && "cn_fund".equals(assetType) && isNotEmpty(code)) {
+                    allowedCnFundCodes.add(code.toUpperCase(Locale.US));
+                }
+            }
+        }
+        List<NewPositionAdviceItem> filtered = new ArrayList<NewPositionAdviceItem>();
+        for (NewPositionAdviceItem item : result.getNewPositionAdvice()) {
+            if (item == null) {
+                continue;
+            }
+            String market = normalizeValue(item.getMarket(), "");
+            if (!"CN".equalsIgnoreCase(market)) {
+                filtered.add(item);
+                continue;
+            }
+            String assetType = normalizeValue(item.getAssetType(), "");
+            String code = normalizeValue(item.getCode(), "");
+            if ("cn_fund".equals(assetType) && isNotEmpty(code) && allowedCnFundCodes.contains(code.toUpperCase(Locale.US))) {
+                filtered.add(item);
+            }
+        }
+        result.setNewPositionAdvice(filtered);
+        return result;
     }
 
     private void fillHoldingAdviceDefaults(List<HoldingAdviceItem> llmItems, List<HoldingAdviceItem> ruleItems) {

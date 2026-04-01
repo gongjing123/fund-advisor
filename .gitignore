@@ -1,0 +1,16 @@
+HELP.md
+target/
+bin/
+!**/src/main/**
+!**/src/test/**
+logs/
+claude/
+.vscode/
+### IntelliJ IDEA ###
+./.idea/
+.idea
+*.iws
+*.iml
+*.ipr
+*.class
+*.log

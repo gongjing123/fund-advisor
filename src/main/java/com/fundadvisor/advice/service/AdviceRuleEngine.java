@@ -552,11 +552,11 @@ public class AdviceRuleEngine {
         addCandidate(candidates, heldCodes, "QQQ", "Invesco QQQ Trust", "US", "us_etf", "科技成长", "growth");
         addCandidate(candidates, heldCodes, "GLD", "SPDR Gold Shares", "US", "us_etf", "黄金", "defense");
         addCandidate(candidates, heldCodes, "SCHD", "Schwab US Dividend Equity ETF", "US", "us_etf", "红利", "defense");
-        addCandidate(candidates, heldCodes, "510300", "沪深300ETF", "CN", "cn_etf", "沪深300", "core");
-        addCandidate(candidates, heldCodes, "159915", "创业板ETF", "CN", "cn_etf", "创业板", "growth");
-        addCandidate(candidates, heldCodes, "510880", "红利ETF", "CN", "cn_etf", "红利", "defense");
-        addCandidate(candidates, heldCodes, "511010", "国债ETF", "CN", "cn_etf", "债券", "defense");
-        addCandidate(candidates, heldCodes, "518880", "黄金ETF", "CN", "cn_etf", "黄金", "defense");
+        addCandidate(candidates, heldCodes, "008926", "泰康沪深300ETF联接A", "CN", "cn_fund", "沪深300", "core");
+        addCandidate(candidates, heldCodes, "110026", "易方达创业板ETF联接A", "CN", "cn_fund", "创业板", "growth");
+        addCandidate(candidates, heldCodes, "021399", "广发中证红利ETF发起式联接A", "CN", "cn_fund", "红利", "defense");
+        addCandidate(candidates, heldCodes, "000402", "工银纯债债券A", "CN", "cn_fund", "债券", "defense");
+        addCandidate(candidates, heldCodes, "000218", "国泰黄金ETF联接A", "CN", "cn_fund", "黄金", "defense");
         return scoreCandidates(candidates, snapshots);
     }
 

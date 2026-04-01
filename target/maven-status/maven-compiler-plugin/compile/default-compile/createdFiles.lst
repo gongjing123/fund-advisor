@@ -74,14 +74,12 @@ com\fundadvisor\market\dto\CnFundTrendResponse.class
 com\fundadvisor\advice\entity\AdviceReportEntity.class
 com\fundadvisor\advice\service\AdviceRuleEngine$1.class
 com\fundadvisor\sim\service\SimService$1.class
-com\fundadvisor\integration\llm\LlmService$OpenaiCallResult.class
 com\fundadvisor\market\dto\SnapshotItem.class
 com\fundadvisor\market\entity\CnFundEstimateSampleEntity.class
 com\fundadvisor\market\mapper\CnFundEstimateSampleMapper.class
 com\fundadvisor\position\service\PositionService$1.class
 com\fundadvisor\security\PasswordService.class
 com\fundadvisor\config\MyBatisPlusConfig.class
-com\fundadvisor\integration\llm\LlmService$1.class
 com\fundadvisor\advice\service\AdviceService$1.class
 com\fundadvisor\sim\dto\SimRunPreviewResponse.class
 com\fundadvisor\sim\service\SimService$2.class
