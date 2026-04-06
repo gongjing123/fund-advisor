@@ -9,6 +9,7 @@ import com.fundadvisor.position.entity.PositionEntity;
 import com.fundadvisor.position.mapper.PositionMapper;
 import com.fundadvisor.sim.dto.SimDecisionAction;
 import com.fundadvisor.sim.dto.SimDecisionResult;
+import com.fundadvisor.sim.dto.SimDashboardResponse;
 import com.fundadvisor.sim.dto.SimInitResponse;
 import com.fundadvisor.sim.dto.SimResetResponse;
 import com.fundadvisor.sim.dto.SimRunConfirmRequest;
@@ -146,7 +147,7 @@ class SimServiceTest {
         SimInitResponse response = service.init(user);
 
         assertThat(response.getAccountId()).isEqualTo(66L);
-        assertThat(response.getInitialPrincipal()).isCloseTo(10000d, within(0.0001d));
+        assertThat(response.getInitialPrincipal()).isCloseTo(5000d, within(0.0001d));
         assertThat(response.getCashBalance()).isCloseTo(5000d, within(0.0001d));
         assertThat(response.getPositionCount()).isEqualTo(2);
 
@@ -176,6 +177,7 @@ class SimServiceTest {
 
         SimInitResponse response = service.init(user);
 
+        assertThat(response.getInitialPrincipal()).isCloseTo(3d, within(0.0001d));
         assertThat(response.getCashBalance()).isCloseTo(9997d, within(0.0001d));
     }
 
@@ -199,22 +201,17 @@ class SimServiceTest {
 
         SimDecisionResult executed = service.executeDecision(account, run, result, Collections.singletonList(snapshot));
 
-        assertThat(account.getCashBalance()).isCloseTo(500d, within(0.0001d));
+        // T+1: executeDecision only records PENDING trades; it does not mutate cash/positions immediately.
+        assertThat(account.getCashBalance()).isCloseTo(1000d, within(0.0001d));
         assertThat(executed.getActions()).hasSize(1);
-        assertThat(executed.getActions().get(0).getStatus()).isEqualTo("executed");
+        assertThat(executed.getActions().get(0).getStatus()).isEqualTo("submitted");
         assertThat(executed.getActions().get(0).getExecutedAmount()).isCloseTo(500d, within(0.0001d));
         assertThat(executed.getActions().get(0).getExecutedUnits()).isCloseTo(250d, within(0.0001d));
 
-        ArgumentCaptor<SimPositionEntity> positionCaptor = ArgumentCaptor.forClass(SimPositionEntity.class);
-        verify(simPositionMapper).insert(positionCaptor.capture());
-        SimPositionEntity inserted = positionCaptor.getValue();
-        inserted.setId(123L);
-        assertThat(inserted.getCode()).isEqualTo("000001");
-        assertThat(inserted.getCurrency()).isEqualTo("CNY");
-
-        verify(simPositionMapper).updateById(any(SimPositionEntity.class));
         verify(simTradeMapper).insert(any(SimTradeEntity.class));
-        verify(simAccountMapper).updateById(account);
+        verify(simPositionMapper, never()).insert(any(SimPositionEntity.class));
+        verify(simPositionMapper, never()).updateById(any(SimPositionEntity.class));
+        verify(simAccountMapper, never()).updateById(account);
     }
 
     @Test
@@ -268,17 +265,18 @@ class SimServiceTest {
 
         SimDecisionResult executed = service.executeDecision(account, run, result, Collections.singletonList(snapshot));
 
-        assertThat(account.getCashBalance()).isCloseTo(500d, within(0.0001d));
-        assertThat(existing.getUnits()).isCloseTo(0d, within(0.0001d));
-        assertThat(existing.getAvgCost()).isCloseTo(0d, within(0.0001d));
-        assertThat(existing.getAmount()).isCloseTo(0d, within(0.0001d));
-        assertThat(executed.getActions().get(0).getStatus()).isEqualTo("executed");
+        // T+1: executeDecision only records PENDING trades; it does not mutate cash/positions immediately.
+        assertThat(account.getCashBalance()).isCloseTo(100d, within(0.0001d));
+        assertThat(existing.getUnits()).isCloseTo(100d, within(0.0001d));
+        assertThat(existing.getAvgCost()).isCloseTo(3d, within(0.0001d));
+        assertThat(existing.getAmount()).isCloseTo(300d, within(0.0001d));
+        assertThat(executed.getActions().get(0).getStatus()).isEqualTo("submitted");
         assertThat(executed.getActions().get(0).getExecutedUnits()).isCloseTo(100d, within(0.0001d));
         assertThat(executed.getActions().get(0).getExecutedAmount()).isCloseTo(400d, within(0.0001d));
 
-        verify(simPositionMapper).updateById(existing);
         verify(simTradeMapper).insert(any(SimTradeEntity.class));
-        verify(simAccountMapper).updateById(account);
+        verify(simPositionMapper, never()).updateById(existing);
+        verify(simAccountMapper, never()).updateById(account);
     }
 
     @Test
@@ -454,6 +452,56 @@ class SimServiceTest {
         verify(simAccountMapper, atLeastOnce()).selectOne(any());
     }
 
+    @Test
+    void getDashboardShouldExcludeCashFromAccountProfit() {
+        UserEntity user = user(1L);
+        SimAccountEntity account = account(10L, 1L, 2000d);
+        account.setInitialPrincipal(8000d);
+        account.setStartingAsset(10000d);
+        SimPositionEntity position = simPosition("000001", 100d, 80d, 8000d);
+        SnapshotItem snapshot = snapshot("000001", "Test Fund", "cn_fund", "CN", "CNY", 70d);
+        snapshot.setPositionAmount(7000d);
+
+        when(simAccountMapper.selectOne(any())).thenReturn(account);
+        when(simRunMapper.selectList(any())).thenReturn(Collections.<SimRunEntity>emptyList());
+        when(simRunMapper.selectOne(any())).thenReturn(null);
+        when(simTradeMapper.selectList(any())).thenReturn(Collections.<SimTradeEntity>emptyList());
+        when(positionMapper.selectList(any())).thenReturn(Collections.<PositionEntity>emptyList());
+        when(simPositionMapper.selectList(any())).thenReturn(Collections.singletonList(position));
+        when(marketSnapshotService.buildSnapshotForPosition(any(PositionEntity.class))).thenReturn(snapshot);
+
+        SimDashboardResponse dashboard = service.getDashboard(user);
+
+        assertThat(dashboard.getMarketValue()).isCloseTo(7000d, within(0.0001d));
+        assertThat(dashboard.getLatestAsset()).isCloseTo(9000d, within(0.0001d));
+        assertThat(dashboard.getHoldingProfit()).isCloseTo(-1000d, within(0.0001d));
+        assertThat(dashboard.getHoldingReturnPct()).isCloseTo(-12.5d, within(0.0001d));
+        assertThat(dashboard.getAccountProfit()).isCloseTo(-1000d, within(0.0001d));
+        assertThat(dashboard.getAccountReturnPct()).isCloseTo(-12.5d, within(0.0001d));
+    }
+
+    @Test
+    void getDashboardShouldUseShortCacheForRepeatedReads() {
+        UserEntity user = user(1L);
+        SimAccountEntity account = account(10L, 1L, 1200d);
+        SimPositionEntity position = simPosition("000001", 100d, 10d, 1000d);
+        SnapshotItem snapshot = snapshot("000001", "Test Fund", "cn_fund", "CN", "CNY", 10d);
+        snapshot.setPositionAmount(1000d);
+
+        when(simAccountMapper.selectOne(any())).thenReturn(account);
+        when(simRunMapper.selectList(any())).thenReturn(Collections.<SimRunEntity>emptyList());
+        when(simRunMapper.selectOne(any())).thenReturn(null);
+        when(simTradeMapper.selectList(any())).thenReturn(Collections.<SimTradeEntity>emptyList());
+        when(positionMapper.selectList(any())).thenReturn(Collections.<PositionEntity>emptyList());
+        when(simPositionMapper.selectList(any())).thenReturn(Collections.singletonList(position));
+        when(marketSnapshotService.buildSnapshotForPosition(any(PositionEntity.class))).thenReturn(snapshot);
+
+        service.getDashboard(user);
+        service.getDashboard(user);
+
+        verify(marketSnapshotService, org.mockito.Mockito.times(1)).buildSnapshotForPosition(any(PositionEntity.class));
+    }
+
     private UserEntity user(Long id) {
         UserEntity user = new UserEntity();
         user.setId(id);
@@ -479,6 +527,7 @@ class SimServiceTest {
         account.setId(id);
         account.setUserId(userId);
         account.setInitialPrincipal(10000d);
+        account.setStartingAsset(2200d);
         account.setCashBalance(cash);
         account.setStatus("active");
         return account;

@@ -20,6 +20,9 @@ public class SimAccountEntity {
     @TableField("initial_principal")
     private Double initialPrincipal;
 
+    @TableField("starting_asset")
+    private Double startingAsset;
+
     @TableField("cash_balance")
     private Double cashBalance;
 
@@ -43,6 +46,8 @@ public class SimAccountEntity {
     public void setUserId(Long userId) { this.userId = userId; }
     public Double getInitialPrincipal() { return initialPrincipal; }
     public void setInitialPrincipal(Double initialPrincipal) { this.initialPrincipal = initialPrincipal; }
+    public Double getStartingAsset() { return startingAsset; }
+    public void setStartingAsset(Double startingAsset) { this.startingAsset = startingAsset; }
     public Double getCashBalance() { return cashBalance; }
     public void setCashBalance(Double cashBalance) { this.cashBalance = cashBalance; }
     public String getStatus() { return status; }

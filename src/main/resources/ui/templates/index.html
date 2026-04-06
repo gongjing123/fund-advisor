@@ -7,134 +7,105 @@
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar topbar-nav-shell">
     <div>
       <div class="brand">Fund Advisor</div>
       <div class="muted">基金 / ETF 单体工作台</div>
     </div>
+    <nav class="topbar-nav" aria-label="主导航">
+      <a href="/" class="topbar-nav-link is-active">首页 / 持仓</a>
+      <a href="/sim" class="topbar-nav-link">AI 模拟盘</a>
+      <a href="/review" class="topbar-nav-link">复盘</a>
+      <a href="/insights" class="topbar-nav-link">决策信息</a>
+    </nav>
     <div class="topbar-actions">
       <div class="topbar-user">当前用户：<span id="current-username">加载中...</span></div>
       <button id="btn-open-fund-leaders" class="btn btn-secondary" type="button">基金涨跌榜</button>
-      <button id="btn-refresh" class="btn btn-secondary" type="button">刷新全部</button>
+      <button id="btn-refresh" class="btn btn-secondary" type="button">刷新首页/持仓</button>
       <button id="btn-logout" class="btn btn-secondary" type="button">退出登录</button>
     </div>
   </header>
 
-  <main class="container">
-    <section class="card search-card">
-      <div class="section-head">
+  <main class="container page-shell">
+    <section class="page-section page-section-overview">
+      <div class="page-section-head page-section-head-accent">
         <div>
-          <h2>基金搜索 / 估值与净值</h2>
-          <p class="muted">输入基金代码即可查看第三方盘中估值、上一净值和对应时间口径；正式净值以基金公司披露为准。</p>
+          <h2>今日总览</h2>
+          <p class="muted">首页保留关键摘要与状态提醒，同时展示持仓列表，方便一页内完成日常查看与操作。</p>
         </div>
       </div>
-      <div class="form-grid single-column">
-        <label>
-          基金代码（6位）
-          <div class="field-with-action">
-            <input id="fund-estimate-code" type="text" inputmode="numeric" placeholder="如：000001" />
-            <button id="btn-fund-estimate" class="btn btn-secondary" type="button">查询估值</button>
-          </div>
-        </label>
-      </div>
-      <div id="fund-estimate-status" class="muted status-line"></div>
-      <div id="fund-estimate" class="pre"></div>
+      <section id="summary-grid" class="summary-grid"></section>
+      <div id="dashboard-status" class="dashboard-status"></div>
     </section>
 
-    <section id="summary-grid" class="summary-grid"></section>
-    <div id="dashboard-status" class="dashboard-status"></div>
+    <section class="page-section page-section-search">
+      <section class="card search-card page-card">
+        <div class="section-head">
+          <div>
+            <h2>基金搜索 / 估值与净值</h2>
+            <p class="muted">输入基金代码即可查看第三方盘中估值、上一净值和对应时间口径；正式净值以基金公司披露为准。</p>
+          </div>
+        </div>
+        <div class="form-grid single-column">
+          <label>
+            基金代码（6位）
+            <div class="field-with-action">
+              <input id="fund-estimate-code" type="text" inputmode="numeric" placeholder="如：000001" />
+              <button id="btn-fund-estimate" class="btn btn-secondary" type="button">查询估值</button>
+            </div>
+          </label>
+        </div>
+        <div id="fund-estimate-status" class="muted status-line"></div>
+        <div id="fund-estimate" class="pre"></div>
+      </section>
+    </section>
 
-    <section class="card">
-      <div class="section-head">
+    <section class="page-section page-section-core">
+      <div class="page-section-head page-section-head-accent">
         <div>
           <h2>持仓管理</h2>
-          <p class="muted">支持中国基金、中国 ETF 和美股 ETF；列表会区分预估净值、上一净值、实时价格、延迟报价和数据来源说明。</p>
-        </div>
-        <div class="actions-row compact">
-          <button id="btn-add-position" class="btn" type="button">新增持仓</button>
+          <p class="muted">在首页直接查看持仓、查询基金估值、打开估值详情，并进行加仓/减仓/清仓（交易按 T+1 次日生效）。</p>
         </div>
       </div>
-      <div id="positions" class="table-wrap"></div>
-    </section>
-
-    <section class="card">
-      <div class="section-head">
-        <div>
-          <h2>AI 模拟操盘</h2>
-          <p class="muted">以你当前真实持仓为基础初始化 AI 账户：总持仓超过 10000 元时按比例压缩到 10000 元，不足 10000 元时保留剩余现金；之后每天 14:30 后由 AI 自己决定操作。</p>
-        </div>
-        <div class="actions-row compact">
-          <button id="btn-sim-init" class="btn btn-secondary" type="button">初始化模拟盘</button>
-          <button id="btn-sim-reset" class="btn btn-secondary" type="button">重置账户</button>
-          <button id="btn-sim-run" class="btn" type="button">执行今日模拟</button>
-        </div>
-      </div>
-      <div id="sim-status" class="muted status-line"></div>
-      <div id="sim-overview"></div>
-      <div class="split-grid inner-gap sim-grid">
-        <section class="sim-panel">
-          <div class="subsection-head">
-            <h3>收益曲线</h3>
-          </div>
-          <div id="sim-performance"></div>
-        </section>
-        <section class="sim-panel">
-          <div class="subsection-head">
-            <h3>阶段统计</h3>
-          </div>
-          <div id="sim-stage-stats"></div>
-        </section>
-      </div>
-      <div class="split-grid inner-gap sim-grid">
-        <section class="sim-panel">
-          <div class="subsection-head">
-            <h3>持仓对比</h3>
-          </div>
-          <div id="sim-holding-compare" class="table-wrap"></div>
-        </section>
-        <section class="sim-panel">
-          <div class="subsection-head">
-            <h3>最新运行结果</h3>
-          </div>
-          <div id="sim-latest-run"></div>
-        </section>
-      </div>
-      <section class="sim-panel">
-        <div class="subsection-head">
-          <h3>操作流水</h3>
-        </div>
-        <div id="sim-trades" class="table-wrap"></div>
-      </section>
-    </section>
-
-    <section class="split-grid">
-      <section class="card">
+      <section class="card page-card page-card-primary">
         <div class="section-head">
           <div>
-            <h2>今日建议</h2>
-            <p class="muted">结合当前持仓、行情和新闻生成结构化建议，并展示历史记录。</p>
+            <h2>持仓列表</h2>
+            <p class="muted">支持中国基金、中国 ETF 和美股 ETF；列表会区分预估净值、上一净值、实时价格、延迟报价和数据来源说明。</p>
           </div>
           <div class="actions-row compact">
-            <button id="btn-generate-advice" class="btn" type="button">生成建议</button>
+            <button id="btn-add-position" class="btn" type="button">新增持仓</button>
           </div>
         </div>
-        <div id="advice-status" class="muted status-line"></div>
-        <div id="advice-trace" class="advice-trace"></div>
-        <div id="advice-latest"></div>
-        <div class="subsection-head">
-          <h3>历史建议</h3>
-        </div>
-        <div id="advice-history"></div>
+        <div id="positions" class="table-wrap"></div>
       </section>
+    </section>
 
-      <section class="card">
+    <section class="page-section page-section-home-hero">
+      <section class="card page-card home-hero-card">
         <div class="section-head">
           <div>
-            <h2>新闻</h2>
-            <p class="muted">包含市场新闻和持仓相关新闻，支持查看来源、情绪和关联代码。</p>
+            <h2>快捷入口</h2>
+            <p class="muted">其余模块保持独立页面：AI 模拟盘、复盘、决策信息。</p>
           </div>
         </div>
-        <div id="news" class="news-wrap"></div>
+        <div class="home-nav-grid">
+          <a class="home-nav-card home-nav-card-highlight" href="/sim">
+            <div class="home-nav-title">AI 模拟盘</div>
+            <div class="home-nav-desc">初始化 AI 账户，生成今日模拟预览，查看收益曲线、持仓对比和运行流水。</div>
+            <div class="home-nav-cta">进入 AI 模拟盘</div>
+          </a>
+          <a class="home-nav-card" href="/review">
+            <div class="home-nav-title">昨日复盘</div>
+            <div class="home-nav-desc">对比你和 AI 的昨日操作，按次日收益口径查看谁更优。</div>
+            <div class="home-nav-cta">进入复盘页</div>
+          </a>
+          <a class="home-nav-card" href="/insights">
+            <div class="home-nav-title">决策信息</div>
+            <div class="home-nav-desc">查看今日建议、历史建议和新闻，把研究信息集中到一个页面处理。</div>
+            <div class="home-nav-cta">进入决策页</div>
+          </a>
+        </div>
       </section>
     </section>
   </main>
@@ -148,7 +119,6 @@
         </div>
         <button id="btn-close-position-modal" class="btn btn-secondary" type="button">关闭</button>
       </div>
-
       <form id="form-position" class="form-grid">
         <input name="position_id" type="hidden" />
         <input name="asset_type" type="hidden" />
@@ -156,7 +126,6 @@
         <input name="currency" type="hidden" />
         <input name="resolved_code" type="hidden" />
         <input name="resolved_name" type="hidden" />
-
         <label class="full-width">
           代码
           <div class="field-with-action">
@@ -164,39 +133,31 @@
             <button id="btn-resolve-position" class="btn btn-secondary" type="button">自动识别</button>
           </div>
         </label>
-
         <div id="position-identity" class="position-identity muted full-width">输入代码后自动识别基金 / ETF 类型</div>
-
         <label>
           名称（可选）
           <input name="name" type="text" maxlength="128" placeholder="留空则自动带出识别名称" />
         </label>
-
         <label>
           持有份额
           <input name="units" type="number" step="0.0001" min="0" required />
         </label>
-
         <label>
           持仓成本
           <input name="avg_cost" type="number" step="0.0001" min="0" required />
         </label>
-
         <label>
           当前投入金额（可选）
           <input name="amount" type="number" step="0.01" min="0" placeholder="仅记录初始投入，可留空" />
         </label>
-
         <label>
           最近买入日期（可选）
           <input name="last_buy_date" type="date" />
         </label>
-
         <label>
           备注（可选）
           <input name="notes" type="text" maxlength="256" />
         </label>
-
         <div class="form-actions">
           <button id="btn-save-position" class="btn" type="submit">新增持仓</button>
           <button id="btn-cancel-edit" class="btn btn-secondary" type="button">取消</button>
@@ -256,24 +217,6 @@
         <h3>交易流水</h3>
       </div>
       <div id="position-action-trades" class="table-wrap"></div>
-    </div>
-  </div>
-
-  <div id="sim-preview-modal" class="modal-backdrop" hidden>
-    <div class="modal-card sim-preview-modal-card" role="dialog" aria-modal="true" aria-labelledby="sim-preview-title">
-      <div class="modal-head">
-        <div>
-          <h2 id="sim-preview-title">确认今日 AI 模拟操作</h2>
-          <div class="muted">系统会先生成本次拟执行动作供你审核；只有点击“确认执行”后，才会真正写入模拟交易与持仓。</div>
-        </div>
-        <button id="btn-close-sim-preview-modal" class="btn btn-secondary" type="button">关闭</button>
-      </div>
-      <div id="sim-preview-body"></div>
-      <div class="form-actions sim-preview-actions-row">
-        <button id="btn-sim-preview-confirm" class="btn" type="button">确认执行</button>
-        <button id="btn-cancel-sim-preview" class="btn btn-secondary" type="button">取消</button>
-        <span id="sim-preview-status" class="muted"></span>
-      </div>
     </div>
   </div>
 

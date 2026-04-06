@@ -36,6 +36,11 @@ public class PositionTradeEntity {
     @TableField("trade_date")
     private LocalDate tradeDate;
 
+    @TableField("effective_date")
+    private LocalDate effectiveDate;
+
+    private String status;
+
     private String notes;
 
     @TableField(value = "created_at", fill = FieldFill.INSERT)
@@ -70,6 +75,10 @@ public class PositionTradeEntity {
     public void setAmount(Double amount) { this.amount = amount; }
     public LocalDate getTradeDate() { return tradeDate; }
     public void setTradeDate(LocalDate tradeDate) { this.tradeDate = tradeDate; }
+    public LocalDate getEffectiveDate() { return effectiveDate; }
+    public void setEffectiveDate(LocalDate effectiveDate) { this.effectiveDate = effectiveDate; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
     public LocalDateTime getCreatedAt() { return createdAt; }

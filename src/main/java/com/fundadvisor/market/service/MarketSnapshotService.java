@@ -8,43 +8,208 @@ import com.fundadvisor.position.mapper.PositionMapper;
 import com.fundadvisor.user.entity.UserEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
 
 @Service
 public class MarketSnapshotService {
     private static final Logger log = LoggerFactory.getLogger(MarketSnapshotService.class);
+    private static final long SNAPSHOT_CACHE_TTL_MS = Duration.ofSeconds(20L).toMillis();
     private final PositionMapper positionMapper;
     private final CnMarketService cnMarketService;
     private final UsMarketService usMarketService;
+    private final Executor marketSnapshotExecutor;
+    private final Map<String, CachedSnapshot> snapshotCache = new ConcurrentHashMap<String, CachedSnapshot>();
+
+    private static final class CachedSnapshot {
+        private final SnapshotItem item;
+        private final long expiresAt;
+
+        private CachedSnapshot(SnapshotItem item, long expiresAt) {
+            this.item = item;
+            this.expiresAt = expiresAt;
+        }
+    }
 
     public MarketSnapshotService(PositionMapper positionMapper,
                                  CnMarketService cnMarketService,
-                                 UsMarketService usMarketService) {
+                                 UsMarketService usMarketService,
+                                 @Qualifier("marketSnapshotExecutor") Executor marketSnapshotExecutor) {
         this.positionMapper = positionMapper;
         this.cnMarketService = cnMarketService;
         this.usMarketService = usMarketService;
+        this.marketSnapshotExecutor = marketSnapshotExecutor;
     }
 
     public SnapshotResponse list(UserEntity user) {
         SnapshotResponse response = new SnapshotResponse();
-        for (PositionEntity entity : positionMapper.selectList(new LambdaQueryWrapper<PositionEntity>()
+        List<PositionEntity> positions = positionMapper.selectList(new LambdaQueryWrapper<PositionEntity>()
                 .eq(PositionEntity::getUserId, user.getId())
-                .orderByDesc(PositionEntity::getUpdatedAt))) {
-            response.getItems().add(buildSnapshotForPosition(entity));
+                .orderByDesc(PositionEntity::getUpdatedAt));
+        List<FutureTask<SnapshotItem>> tasks = new ArrayList<FutureTask<SnapshotItem>>();
+        for (final PositionEntity entity : positions) {
+            FutureTask<SnapshotItem> task = new FutureTask<SnapshotItem>(new Callable<SnapshotItem>() {
+                @Override
+                public SnapshotItem call() {
+                    return buildSnapshotForPosition(entity);
+                }
+            });
+            tasks.add(task);
+            marketSnapshotExecutor.execute(task);
+        }
+        for (FutureTask<SnapshotItem> task : tasks) {
+            try {
+                SnapshotItem item = task.get();
+                if (item != null) {
+                    response.getItems().add(item);
+                }
+            } catch (Exception e) {
+                log.warn("Failed to collect async market snapshot", e);
+            }
         }
         return response;
     }
 
     public SnapshotItem buildSnapshotForPosition(PositionEntity position) {
+        CachedSnapshot cached = snapshotCache.get(snapshotCacheKey(position));
+        long now = System.currentTimeMillis();
+        if (cached != null && cached.item != null && cached.expiresAt >= now) {
+            return cloneSnapshot(cached.item, position);
+        }
         try {
-            return buildSnapshotFromMarketData(position);
+            SnapshotItem item = buildSnapshotFromMarketData(position);
+            cacheSnapshot(position, item, now);
+            return item;
         } catch (Exception e) {
             log.warn("Failed to get market data for position code={}, falling back to avgCost", position.getCode(), e);
-            return buildFallbackSnapshot(position);
+            SnapshotItem fallback = buildFallbackSnapshot(position);
+            cacheSnapshot(position, fallback, now);
+            return fallback;
+        }
+    }
+
+    private void cacheSnapshot(PositionEntity position, SnapshotItem item, long now) {
+        if (position == null || item == null) {
+            return;
+        }
+        snapshotCache.put(snapshotCacheKey(position), new CachedSnapshot(cloneSnapshot(item, position), now + SNAPSHOT_CACHE_TTL_MS));
+    }
+
+    private String snapshotCacheKey(PositionEntity position) {
+        String market = position == null || position.getMarket() == null ? "" : position.getMarket().trim().toUpperCase(Locale.US);
+        String assetType = position == null || position.getAssetType() == null ? "" : position.getAssetType().trim().toLowerCase(Locale.US);
+        String code = position == null || position.getCode() == null ? "" : position.getCode().trim().toUpperCase(Locale.US);
+        return market + "|" + assetType + "|" + code;
+    }
+
+    private SnapshotItem cloneSnapshot(SnapshotItem source, PositionEntity position) {
+        SnapshotItem item = new SnapshotItem();
+        item.setPositionId(position == null ? null : position.getId());
+        item.setCode(source.getCode());
+        item.setName(source.getName());
+        item.setAssetType(source.getAssetType());
+        item.setMarket(source.getMarket());
+        item.setCurrency(source.getCurrency());
+        item.setLatestPriceOrNav(source.getLatestPriceOrNav());
+        item.setLastNav(source.getLastNav());
+        item.setLastNavDate(source.getLastNavDate());
+        item.setLastNavChangePct(source.getLastNavChangePct());
+        item.setDayChangePct(source.getDayChangePct());
+        item.setAvgCost(position == null ? source.getAvgCost() : position.getAvgCost());
+        item.setUnits(position == null ? source.getUnits() : position.getUnits());
+        item.setPositionAmount(source.getPositionAmount());
+        item.setPositionPnl(source.getPositionPnl());
+        item.setPositionReturnPct(source.getPositionReturnPct());
+        item.setDayProfit(source.getDayProfit());
+        item.setReturn1w(source.getReturn1w());
+        item.setReturn1m(source.getReturn1m());
+        item.setReturn3m(source.getReturn3m());
+        item.setReturn6m(source.getReturn6m());
+        item.setReturn1y(source.getReturn1y());
+        item.setSectorBoard(source.getSectorBoard());
+        item.setDataSource(source.getDataSource());
+        item.setValueType(source.getValueType());
+        item.setChangeType(source.getChangeType());
+        item.setDisplayValueLabel(source.getDisplayValueLabel());
+        item.setDisplayChangeLabel(source.getDisplayChangeLabel());
+        item.setDataSourceLabel(source.getDataSourceLabel());
+        item.setDataDisclaimer(source.getDataDisclaimer());
+        item.setReferenceDate(source.getReferenceDate());
+        item.setPossiblyDelayed(source.getPossiblyDelayed());
+        item.setPricingUsableForTrade(source.getPricingUsableForTrade());
+        item.setUpdatedAt(source.getUpdatedAt());
+        recalculatePositionMetrics(item, position == null ? source.getAvgCost() : position.getAvgCost(), position == null ? source.getUnits() : position.getUnits());
+        return item;
+    }
+
+    private void recalculatePositionMetrics(SnapshotItem item, Double avgCost, Double units) {
+        if (item == null) {
+            return;
+        }
+        item.setAvgCost(avgCost);
+        item.setUnits(units);
+        if (units == null || units <= 0d) {
+            item.setPositionAmount(null);
+            item.setPositionPnl(null);
+            item.setPositionReturnPct(null);
+            item.setDayProfit(null);
+            return;
+        }
+        boolean cnFund = "cn_fund".equals(item.getAssetType());
+        Double lastNav = item.getLastNav();
+        Double estimateNav = item.getLatestPriceOrNav();
+        Double cumulativeValuationPrice = estimateNav;
+        if (cnFund && "estimate_nav".equals(item.getValueType()) && lastNav != null) {
+            cumulativeValuationPrice = lastNav;
+        }
+        if (cumulativeValuationPrice != null) {
+            item.setPositionAmount(round2(cumulativeValuationPrice * units));
+            if (avgCost != null) {
+                item.setPositionPnl(round2((cumulativeValuationPrice - avgCost) * units));
+                if (avgCost != 0.0) {
+                    item.setPositionReturnPct(round2((cumulativeValuationPrice / avgCost - 1.0) * 100.0));
+                } else {
+                    item.setPositionReturnPct(null);
+                }
+            } else {
+                item.setPositionPnl(null);
+                item.setPositionReturnPct(null);
+            }
+        } else {
+            item.setPositionAmount(null);
+            item.setPositionPnl(null);
+            item.setPositionReturnPct(null);
+        }
+        boolean hasTradableIntradayValue = Boolean.TRUE.equals(item.getPricingUsableForTrade())
+                && estimateNav != null
+                && estimateNav > 0d
+                && "market_change".equals(item.getChangeType());
+        boolean cnFundEstimateChangeAvailable = cnFund
+                && "estimate_nav".equals(item.getValueType())
+                && "estimate_change".equals(item.getChangeType())
+                && estimateNav != null
+                && lastNav != null;
+        if (estimateNav != null) {
+            if (cnFundEstimateChangeAvailable) {
+                item.setDayProfit(round2((estimateNav - lastNav) * units));
+            } else if (!cnFund && hasTradableIntradayValue && item.getDayChangePct() != null) {
+                item.setDayProfit(round2(estimateNav * units * (item.getDayChangePct() / (100.0 + item.getDayChangePct()))));
+            } else {
+                item.setDayProfit(null);
+            }
+        } else {
+            item.setDayProfit(null);
         }
     }
 

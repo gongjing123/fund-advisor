@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.*;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.validation.Valid;
+import java.time.LocalDate;
 import java.util.Collections;
 import java.util.List;
 
@@ -36,6 +37,7 @@ public class PositionController {
     @GetMapping
     public List<PositionResponse> getPositions(HttpServletRequest request) {
         UserEntity user = currentUserProvider.require(request);
+        positionTradeService.settleDueTrades(user, LocalDate.now());
         return positionService.list(user);
     }
 

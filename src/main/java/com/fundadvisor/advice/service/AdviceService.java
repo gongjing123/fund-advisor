@@ -17,7 +17,10 @@ import com.fundadvisor.advice.mapper.AdviceReportMapper;
 import com.fundadvisor.advice.mapper.AdviceTaskMapper;
 import com.fundadvisor.common.exception.NotFoundException;
 import com.fundadvisor.integration.llm.LlmService;
+import com.fundadvisor.market.dto.DailyLeaderItem;
+import com.fundadvisor.market.dto.DailyLeadersResponse;
 import com.fundadvisor.market.dto.SnapshotItem;
+import com.fundadvisor.market.service.CnMarketService;
 import com.fundadvisor.market.service.MarketSnapshotService;
 import com.fundadvisor.news.dto.NewsItem;
 import com.fundadvisor.news.dto.NewsResponse;
@@ -56,6 +59,7 @@ public class AdviceService {
     private final PositionMapper positionMapper;
     private final UserMapper userMapper;
     private final MarketSnapshotService marketSnapshotService;
+    private final CnMarketService cnMarketService;
     private final NewsService newsService;
     private final AdviceRuleEngine adviceRuleEngine;
     private final LlmService llmService;
@@ -67,6 +71,7 @@ public class AdviceService {
                          PositionMapper positionMapper,
                          UserMapper userMapper,
                          MarketSnapshotService marketSnapshotService,
+                         CnMarketService cnMarketService,
                          NewsService newsService,
                          AdviceRuleEngine adviceRuleEngine,
                          LlmService llmService,
@@ -77,6 +82,7 @@ public class AdviceService {
         this.positionMapper = positionMapper;
         this.userMapper = userMapper;
         this.marketSnapshotService = marketSnapshotService;
+        this.cnMarketService = cnMarketService;
         this.newsService = newsService;
         this.adviceRuleEngine = adviceRuleEngine;
         this.llmService = llmService;
@@ -181,8 +187,9 @@ public class AdviceService {
             NewsResponse news = newsService.buildNewsResponse(positions);
 
             updateTaskStage(task, "running", "building_candidates", "生成候选池...");
-            List<Map<String, Object>> candidates = adviceRuleEngine.buildCandidates(snapshots);
-            Map<String, Object> inputSnapshot = buildInputSnapshot(snapshots, news, candidates);
+            DailyLeadersResponse dailyLeaders = cnMarketService.getDailyLeaders();
+            List<Map<String, Object>> candidates = adviceRuleEngine.buildCandidates(snapshots, dailyLeaders);
+            Map<String, Object> inputSnapshot = buildInputSnapshot(snapshots, news, candidates, dailyLeaders);
             DailyAdviceResult ruleResult = adviceRuleEngine.buildResult(snapshots, news, candidates);
 
             DailyAdviceResult result;
@@ -245,11 +252,11 @@ public class AdviceService {
 
     private String buildPrompt(Map<String, Object> inputSnapshot) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是一位偏稳健、注重组合管理的基金与 ETF 投资顾问。请根据给定的组合数据、市场摘要、新闻摘要、数据质量信息和候选池，输出当日可执行建议。\n\n");
-        sb.append("你的目标不是预测短线涨跌，而是帮助用户做更稳健的组合决策。优先级从高到低为：\n");
-        sb.append("1. 控制回撤、集中度和单一主题暴露\n");
-        sb.append("2. 识别是否该继续持有、减仓、观望\n");
-        sb.append("3. 只有在组合缺口明显时，才建议新增仓位\n");
+        sb.append("你是一位偏短线交易、强调节奏判断的基金与 ETF 投资顾问。请根据给定的组合数据、市场摘要、新闻摘要、数据质量信息和候选池，输出当日可执行建议。\n\n");
+        sb.append("你的目标是结合近期涨跌、趋势强弱和新闻催化，给出偏短线的交易建议。优先级从高到低为：\n");
+        sb.append("1. 先识别短线强势方向、趋势延续或拐点信号\n");
+        sb.append("2. 再判断现有持仓该继续持有、观察、减仓还是暂不操作\n");
+        sb.append("3. 如果候选池里存在近期走势更强、且有新闻催化或市场共振的标的，可以主动给出新增仓位建议\n");
         sb.append("4. 建议必须具体、可解释、可落地，避免空泛结论\n\n");
         sb.append("硬性要求：\n");
         sb.append("1. 只输出 JSON，不要输出 markdown、解释、前后缀文本\n");
@@ -260,17 +267,18 @@ public class AdviceService {
         sb.append("6. evidence 和 fit_tags 都必须是短字符串数组，建议 1-4 条\n");
         sb.append("7. 如果暂无合适新增标的，new_position_advice 返回空数组\n");
         sb.append("8. action 只能从 继续持有、继续观察、控制仓位、逢高减仓、暂不操作 中选择最合适的一项\n");
-        sb.append("9. overall_market_view 和 risk_warning 必须简洁具体，禁止空话；若 data_quality 显示 fallback 或缺失数据，语气要更保守\n");
+        sb.append("9. overall_market_view 和 risk_warning 必须简洁具体，禁止空话；若 data_quality 显示 fallback 或缺失数据，可以保留短线视角，但必须明确说明信号不完整\n");
         sb.append("10. 对于 market=CN 的 new_position_advice，只能推荐普通用户无需证券开户、可在支付宝等场外渠道直接购买的公募基金；asset_type 必须为 cn_fund\n");
         sb.append("11. 严禁推荐中国 ETF、LOF、场内基金或任何需要证券账户才能买入的中国标的；如果中国候选里没有合适标的，宁可返回空数组，也不要凑数输出不合规建议\n\n");
         sb.append("决策原则：\n");
-        sb.append("- 先看组合结构，再看单只持仓强弱，最后才看是否有新增机会\n");
-        sb.append("- 如果当前组合已经明显偏某一主题，不要再建议加仓同方向高相关资产\n");
-        sb.append("- 如果新闻与走势冲突，以仓位控制和风险分散优先\n");
-        sb.append("- 如果候选池里是防守型/宽基资产，且当前组合偏成长、偏主题，可适当提高其优先级\n");
+        sb.append("- 优先参考 day_change_pct、return_1w、return_1m、return_3m、holding_highlights、holding_watchlist、market_summary、news_summary、news_by_code、market_leader_gainers 中的短线信号\n");
+        sb.append("- 新增仓位建议应优先选择近期走势更强、新闻情绪更正面、且与市场热点或当日强势方向一致的候选\n");
+        sb.append("- 如果新闻与走势共振，可以更积极给出轻仓试错建议；如果新闻与走势冲突，要明确指出分歧，不要把它包装成高确定性机会\n");
+        sb.append("- 不要机械追求分散化；如果短线强势机会明确，可以接受组合短期偏进攻，但要说明仓位节奏和止盈止损思路\n");
+        sb.append("- 如果当前组合已经明显偏某一主题，只有在该方向仍有显著趋势强化或新闻催化时，才允许继续建议同方向标的\n");
         sb.append("- 对中国新增建议，优先从候选池中选择可直接场外申购的公募基金，不要把场内交易品种当作可执行方案\n");
-        sb.append("- 尽量使用输入里已有的数值和证据，不要凭空编造标的、市场、仓位和收益数据\n");
-        sb.append("- decision_basis 要聚焦本次建议最关键的组合依据；data_quality_notes 要明确说明 fallback、缺失数据、新闻覆盖和快照时间\n\n");
+        sb.append("- 对 new_position_advice 的 rationale / evidence，要尽量写出最近涨跌、阶段收益、新闻催化、市场情绪或热点映射，不要只写泛泛的资产配置逻辑\n");
+        sb.append("- decision_basis 要聚焦本次建议最关键的短线依据；data_quality_notes 要明确说明 fallback、缺失数据、新闻覆盖和快照时间\n\n");
         sb.append("以下是结构化输入：\n");
         sb.append(writeJson(inputSnapshot));
         sb.append("\n\n请直接输出 JSON。\n");
@@ -381,7 +389,10 @@ public class AdviceService {
         return "模型调用失败，已自动切换到规则引擎：" + message;
     }
 
-    private Map<String, Object> buildInputSnapshot(List<SnapshotItem> snapshots, NewsResponse news, List<Map<String, Object>> candidates) {
+    private Map<String, Object> buildInputSnapshot(List<SnapshotItem> snapshots,
+                                                   NewsResponse news,
+                                                   List<Map<String, Object>> candidates,
+                                                   DailyLeadersResponse dailyLeaders) {
         Map<String, Object> payload = new LinkedHashMap<String, Object>();
         payload.put("generated_at", LocalDateTime.now());
         payload.put("portfolio_summary", buildPortfolioSummary(snapshots));
@@ -392,10 +403,37 @@ public class AdviceService {
         payload.put("news_summary", buildNewsSummary(news));
         payload.put("data_quality", buildDataQuality(snapshots, news));
         payload.put("news_by_code", buildNewsByCode(news));
+        payload.put("market_leader_gainers", summarizeDailyLeaders(dailyLeaders == null ? null : dailyLeaders.getGainers(), 6));
+        payload.put("market_leader_losers", summarizeDailyLeaders(dailyLeaders == null ? null : dailyLeaders.getLosers(), 4));
         payload.put("snapshots", snapshots);
         payload.put("news", news);
         payload.put("candidates", candidates);
         return payload;
+    }
+
+    private List<Map<String, Object>> summarizeDailyLeaders(List<DailyLeaderItem> items, int limit) {
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        if (items == null) {
+            return result;
+        }
+        int size = Math.min(items.size(), limit);
+        for (int i = 0; i < size; i++) {
+            DailyLeaderItem item = items.get(i);
+            if (item == null) {
+                continue;
+            }
+            Map<String, Object> mapped = new LinkedHashMap<String, Object>();
+            mapped.put("rank", item.getRank());
+            mapped.put("code", item.getCode());
+            mapped.put("name", item.getName());
+            mapped.put("market", item.getMarket());
+            mapped.put("asset_tag", item.getAssetTag());
+            mapped.put("latest_price", item.getLatestPrice());
+            mapped.put("change_pct", item.getChangePct());
+            mapped.put("trade_date", item.getTradeDate());
+            result.add(mapped);
+        }
+        return result;
     }
 
     private Map<String, Object> buildPortfolioSummary(List<SnapshotItem> snapshots) {

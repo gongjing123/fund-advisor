@@ -44,6 +44,7 @@ public class CnMarketService {
     private static final int DEFAULT_TREND_POINT_LIMIT = 260;
     private static final int DAILY_LEADER_LIMIT = 50;
     private static final int FUND_RANK_SOURCE_LIMIT = 180;
+    private static final long ESTIMATE_RAW_CACHE_TTL_MS = Duration.ofSeconds(20L).toMillis();
     private static final ZoneId SHANGHAI_ZONE = ZoneId.of("Asia/Shanghai");
     private static final LocalTime MORNING_OPEN = LocalTime.of(9, 30);
     private static final LocalTime MORNING_CLOSE = LocalTime.of(11, 30);
@@ -55,6 +56,17 @@ public class CnMarketService {
     private final CnFundEstimateSampleService sampleService;
 
     private volatile Map<String, String> fundNameCache = null;
+    private final Map<String, CachedEstimateRaw> estimateRawCache = new LinkedHashMap<String, CachedEstimateRaw>();
+
+    private static final class CachedEstimateRaw {
+        private final CnFundEstimateRaw value;
+        private final long expiresAt;
+
+        private CachedEstimateRaw(CnFundEstimateRaw value, long expiresAt) {
+            this.value = value;
+            this.expiresAt = expiresAt;
+        }
+    }
 
     private static final class HistoryPoint {
         private final String date;
@@ -524,10 +536,12 @@ public class CnMarketService {
         response.setLastNav(resolveLastNav(raw, latestHistory));
         response.setEstimateTime(raw == null ? null : safeTrim(raw.getGztime()));
         response.setEstimateNav(raw == null ? null : round4Nullable(safeDouble(raw.getGsz())));
-        response.setEstimateChangePct(raw == null ? null : safeDouble(raw.getGszzl()));
+        // Do not show "intraday change" when we don't have persisted intraday sampling points.
+        response.setEstimateChangePct((intradaySamples != null && !intradaySamples.isEmpty()) ? safeDouble(raw == null ? null : raw.getGszzl()) : null);
         response.setMarketStatus(resolveMarketStatus(response.getTradeDate()));
         response.setIntradayAvailable(!intradayPoints.isEmpty());
-        response.setIntradaySampleCount(intradayPoints.size());
+        // Count persisted sampling points (exclude possible single live estimate point)
+        response.setIntradaySampleCount(intradaySamples == null ? 0 : intradaySamples.size());
         response.setIntradayPoints(intradayPoints);
         response.setHistoryPoints(historyPoints);
         response.setPoints(historyPoints);
@@ -538,19 +552,49 @@ public class CnMarketService {
      * 获取CN基金估值原始字段（来自 1234567 fundgz）
      */
     public CnFundEstimateRaw getCnFundEstimateRaw(String code) {
-        String url = "https://fundgz.1234567.com.cn/js/" + code + ".js";
+        String cleaned = normalizeCnFundCode(code);
+        CachedEstimateRaw cached = readEstimateRawCache(cleaned);
+        if (cached != null) {
+            return cached.value;
+        }
+        String url = "https://fundgz.1234567.com.cn/js/" + cleaned + ".js";
         String body = readUrlAsString(url, 8_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
-        if (body == null) return null;
+        if (body == null) {
+            writeEstimateRawCache(cleaned, null);
+            return null;
+        }
         body = normalizeUtf8Bom(body);
         try {
             int start = body.indexOf('{');
             int end = body.lastIndexOf('}');
-            if (start < 0 || end < 0) return null;
-            return objectMapper.readValue(body.substring(start, end + 1), CnFundEstimateRaw.class);
+            if (start < 0 || end < 0) {
+                writeEstimateRawCache(cleaned, null);
+                return null;
+            }
+            CnFundEstimateRaw raw = objectMapper.readValue(body.substring(start, end + 1), CnFundEstimateRaw.class);
+            writeEstimateRawCache(cleaned, raw);
+            return raw;
         } catch (Exception e) {
-            log.warn("Failed to get CN fund estimate raw for code={}", code, e);
+            log.warn("Failed to get CN fund estimate raw for code={}", cleaned, e);
+            writeEstimateRawCache(cleaned, null);
             return null;
         }
+    }
+
+    private synchronized CachedEstimateRaw readEstimateRawCache(String code) {
+        CachedEstimateRaw cached = estimateRawCache.get(code);
+        if (cached == null) {
+            return null;
+        }
+        if (cached.expiresAt < System.currentTimeMillis()) {
+            estimateRawCache.remove(code);
+            return null;
+        }
+        return cached;
+    }
+
+    private synchronized void writeEstimateRawCache(String code, CnFundEstimateRaw raw) {
+        estimateRawCache.put(code, new CachedEstimateRaw(raw, System.currentTimeMillis() + ESTIMATE_RAW_CACHE_TTL_MS));
     }
 
     /**
@@ -689,28 +733,28 @@ public class CnMarketService {
             HistoryPoint latestHistory = historySeries.isEmpty() ? null : historySeries.get(historySeries.size() - 1);
             CnFundEstimateRaw raw = getCnFundEstimateRaw(code);
             List<CnFundEstimateSampleEntity> intradaySamples = resolveIntradaySamples(code, raw);
-            boolean hasIntradayTrend = !intradaySamples.isEmpty();
+            // Intraday trend requires persisted sampling points; single live estimate is not enough.
+            boolean hasIntradayTrend = intradaySamples != null && !intradaySamples.isEmpty();
             Double lastNav = resolveLastNav(raw, latestHistory);
             Double estimateNav = raw == null ? null : safeDouble(raw.getGsz());
             Double estimateChange = raw == null ? null : safeDouble(raw.getGszzl());
             boolean estimateChangeAvailable = estimateChange != null;
+            boolean estimateChangeUsable = estimateChangeAvailable && hasIntradayTrend;
             String lastNavDate = resolveLastNavDate(raw, latestHistory);
             Double lastNavChangePct = calcLatestHistoryChangePct(historySeries);
 
             if (estimateNav != null) {
                 snapshot.put("latest_price_or_nav", round4Nullable(estimateNav));
-                snapshot.put("day_change_pct", estimateChangeAvailable ? estimateChange : null);
+                snapshot.put("day_change_pct", estimateChangeUsable ? estimateChange : null);
                 snapshot.put("data_source", "eastmoney_fund_estimate");
                 snapshot.put("value_type", "estimate_nav");
-                snapshot.put("change_type", estimateChangeAvailable ? "estimate_change" : "none");
+                snapshot.put("change_type", estimateChangeUsable ? "estimate_change" : "none");
                 snapshot.put("display_value_label", "预估净值");
-                snapshot.put("display_change_label", estimateChangeAvailable ? "预估涨跌" : "暂无预估涨跌");
+                snapshot.put("display_change_label", estimateChangeUsable ? "预估涨跌" : "暂无当日涨跌");
                 snapshot.put("data_source_label", hasIntradayTrend ? "天天基金盘中估值" : "天天基金单点估值");
-                snapshot.put("data_disclaimer", estimateChangeAvailable
-                        ? (hasIntradayTrend
+                snapshot.put("data_disclaimer", estimateChangeUsable
                         ? "中国基金盘中展示的是第三方预估净值，仅供参考；正式净值以基金公司披露为准。"
-                        : "当前展示的是第三方基金单点预估净值与预估涨跌，仅供参考；正式净值以基金公司披露为准。")
-                        : "当前拿到基金预估净值，但未获取到可用的预估涨跌，因此不展示今日涨跌参考。正式净值以基金公司披露为准。");
+                        : "当前展示的是第三方基金单点预估净值，仅供参考；因缺少足够的当日盘中样本，暂不展示今日涨跌参考。正式净值以基金公司披露为准。");
                 snapshot.put("reference_date", safeTrim(raw.getGztime()));
                 snapshot.put("possibly_delayed", Boolean.FALSE);
                 snapshot.put("pricing_usable_for_trade", Boolean.TRUE);
@@ -779,12 +823,14 @@ public class CnMarketService {
         }
         List<CnFundEstimateSampleEntity> samples = sampleService.listIntradaySamples(code, tradeDate);
         CnFundEstimateSampleEntity liveEntity = sampleService.buildEntity(code, raw == null ? null : raw.getName(), raw);
-        if (liveEntity != null) {
-            if (samples.isEmpty() || isLaterThanLastSample(liveEntity, samples.get(samples.size() - 1))) {
+        // Only treat as "intraday trend" when we have persisted sampling points.
+        // If we have zero persisted samples, we must NOT show day change based on a single live estimate point.
+        if (liveEntity != null && samples != null && !samples.isEmpty()) {
+            if (isLaterThanLastSample(liveEntity, samples.get(samples.size() - 1))) {
                 samples.add(liveEntity);
             }
         }
-        return samples;
+        return samples == null ? new ArrayList<CnFundEstimateSampleEntity>() : samples;
     }
 
     private boolean isLaterThanLastSample(CnFundEstimateSampleEntity candidate, CnFundEstimateSampleEntity last) {

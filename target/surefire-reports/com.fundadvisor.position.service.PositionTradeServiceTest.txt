@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: com.fundadvisor.position.service.PositionTradeServiceTest
 -------------------------------------------------------------------------------
-Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.022 s - in com.fundadvisor.position.service.PositionTradeServiceTest
+Tests run: 23, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.059 s - in com.fundadvisor.position.service.PositionTradeServiceTest

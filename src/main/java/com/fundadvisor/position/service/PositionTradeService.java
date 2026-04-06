@@ -62,11 +62,12 @@ public class PositionTradeService {
         trade.setPrice(price);
         trade.setAmount(amount);
         trade.setTradeDate(request.getTradeDate() == null ? LocalDate.now() : request.getTradeDate());
+        trade.setEffectiveDate(trade.getTradeDate() == null ? LocalDate.now().plusDays(1) : trade.getTradeDate().plusDays(1));
+        trade.setStatus("PENDING");
         trade.setNotes(trimToNull(request.getNotes()));
         positionTradeMapper.insert(trade);
 
-        applyToPosition(position, action, tradeUnits, price, amount, trade.getTradeDate());
-        positionMapper.updateById(position);
+        // T+1 settlement: do NOT apply to position immediately
         return toResponse(trade);
     }
 
@@ -87,6 +88,47 @@ public class PositionTradeService {
             items.add(toResponse(entity));
         }
         return items;
+    }
+
+    @Transactional
+    public int settleDueTrades(UserEntity user, LocalDate settleDate) {
+        if (user == null || user.getId() == null) {
+            return 0;
+        }
+        LocalDate date = settleDate == null ? LocalDate.now() : settleDate;
+        List<PositionTradeEntity> dueTrades = positionTradeMapper.selectList(new LambdaQueryWrapper<PositionTradeEntity>()
+                .eq(PositionTradeEntity::getUserId, user.getId())
+                .eq(PositionTradeEntity::getStatus, "PENDING")
+                .le(PositionTradeEntity::getEffectiveDate, date)
+                .orderByAsc(PositionTradeEntity::getEffectiveDate)
+                .orderByAsc(PositionTradeEntity::getCreatedAt));
+        int settled = 0;
+        for (PositionTradeEntity trade : dueTrades) {
+            if (trade == null || trade.getId() == null) {
+                continue;
+            }
+            PositionEntity position = positionMapper.selectOne(new LambdaQueryWrapper<PositionEntity>()
+                    .eq(PositionEntity::getId, trade.getPositionId())
+                    .eq(PositionEntity::getUserId, user.getId())
+                    .last("limit 1"));
+            if (position == null) {
+                trade.setStatus("CANCELED");
+                positionTradeMapper.updateById(trade);
+                continue;
+            }
+            LocalDate effectiveDate = trade.getEffectiveDate() == null ? date : trade.getEffectiveDate();
+            applyToPosition(position,
+                    normalizeAction(trade.getAction()),
+                    trade.getUnits(),
+                    trade.getPrice(),
+                    trade.getAmount(),
+                    effectiveDate);
+            positionMapper.updateById(position);
+            trade.setStatus("EFFECTIVE");
+            positionTradeMapper.updateById(trade);
+            settled++;
+        }
+        return settled;
     }
 
     private void applyToPosition(PositionEntity position,
@@ -159,6 +201,8 @@ public class PositionTradeService {
         response.setPrice(entity.getPrice());
         response.setAmount(entity.getAmount());
         response.setTradeDate(entity.getTradeDate());
+        response.setEffectiveDate(entity.getEffectiveDate());
+        response.setStatus(entity.getStatus());
         response.setNotes(entity.getNotes());
         response.setCreatedAt(entity.getCreatedAt());
         response.setUpdatedAt(entity.getUpdatedAt());

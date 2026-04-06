@@ -61,6 +61,31 @@
     return null;
   }
 
+  function hasEl(id) {
+    return !!$(id);
+  }
+
+  function hasDashboardSurface() {
+    return hasEl('summary-grid') || hasEl('positions') || hasEl('news') || hasEl('advice-trace') || hasEl('advice-latest') || hasEl('advice-history');
+  }
+
+  function getDashboardRequestKeys() {
+    var keys = ['user'];
+    if (hasEl('summary-grid') || hasEl('positions')) {
+      keys.push('positions', 'snapshots');
+    }
+    if (hasEl('news')) {
+      keys.push('news');
+    }
+    if (hasEl('advice-latest') || hasEl('advice-trace')) {
+      keys.push('latestAdvice');
+    }
+    if (hasEl('advice-history')) {
+      keys.push('history');
+    }
+    return keys;
+  }
+
   function esc(text) {
     return String(text == null ? '' : text)
       .replace(/&/g, '&amp;')
@@ -320,6 +345,30 @@
     return (Number(position && position.units) || 0) * (Number(position && position.avg_cost) || 0);
   }
 
+  function getPositionPnl(position, snapshot) {
+    var liveAmount = getLiveAmount(position, snapshot);
+    var recordedAmount = getRecordedAmount(position);
+    if (liveAmount != null && recordedAmount != null) {
+      return Math.round((liveAmount - recordedAmount) * 100) / 100;
+    }
+    if (snapshot && snapshot.position_pnl != null) {
+      return Number(snapshot.position_pnl);
+    }
+    return null;
+  }
+
+  function getPositionReturnPct(position, snapshot) {
+    var pnl = getPositionPnl(position, snapshot);
+    var recordedAmount = getRecordedAmount(position);
+    if (pnl != null && recordedAmount != null && recordedAmount !== 0) {
+      return Math.round((pnl * 10000) / recordedAmount) / 100;
+    }
+    if (snapshot && snapshot.position_return_pct != null) {
+      return Number(snapshot.position_return_pct);
+    }
+    return null;
+  }
+
   function getDashboardSummary() {
     var snapshots = Array.isArray(state.snapshots) ? state.snapshots : [];
     var positions = Array.isArray(state.positions) ? state.positions : [];
@@ -347,8 +396,6 @@
           latestSnapshotUpdatedAt = updatedAt;
         }
       }
-      totalAmount += Number(item.position_amount) || 0;
-      totalPnl += Number(item.position_pnl) || 0;
       totalDayProfit += Number(item.day_profit) || 0;
       if (Number(item.day_change_pct) > 0) positiveCount += 1;
       if (Number(item.day_change_pct) < 0) negativeCount += 1;
@@ -359,6 +406,9 @@
       if (!isSnapshotPricingUsableForTrade(item)) nonTradablePricingCount += 1;
     });
     positions.forEach(function (item) {
+      var snapshot = snapshotMap[String(item.id)] || null;
+      totalAmount += Number(getLiveAmount(item, snapshot)) || 0;
+      totalPnl += Number(getPositionPnl(item, snapshot)) || 0;
       totalRecordedAmount += getRecordedAmount(item) || 0;
     });
     var panelErrorEntries = Object.keys(state.panelErrors || {}).filter(function (key) {
@@ -1276,6 +1326,8 @@
     var canPrev = currentIndex > 0;
     var canNext = currentIndex >= 0 && currentIndex < cnFunds.length - 1;
     var amount = getLiveAmount(position, snapshot);
+    var pnl = getPositionPnl(position, snapshot);
+    var returnPct = getPositionReturnPct(position, snapshot);
     var intradayPoints = Array.isArray(trend && trend.intraday_points) ? trend.intraday_points : [];
     var intradayAvailable = !!(trend && (trend.intraday_available || trend.intradayAvailable));
     var historyPoints = filterTrendPointsByRange(trend && trend.history_points, state.trendHistoryRange);
@@ -1320,8 +1372,8 @@
       '<div class="trend-info-card"><div class="muted">记录投入金额</div><div class="strong">' + esc(fmtNum(position.recorded_amount == null ? position.amount : position.recorded_amount, 2)) + '</div></div>' +
       '<div class="trend-info-card"><div class="muted">' + esc(getSnapshotDisplayValueLabel(snapshot)) + '</div><div class="strong">' + esc(fmtNum(snapshot && snapshot.latest_price_or_nav, 4)) + '</div><div class="muted">' + esc(snapshotValueReferenceText || '-') + '</div></div>' +
       '<div class="trend-info-card"><div class="muted">最新净值</div><div class="strong">' + esc(fmtNum(getSnapshotLastNavValue(snapshot), 4)) + '</div><div class="muted">' + esc(getSnapshotLastNavMetaText(snapshot)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">总浮盈亏</div><div class="strong ' + esc(colorClassForNumber(snapshot && snapshot.position_pnl)) + '">' + esc(fmtSignedNum(snapshot && snapshot.position_pnl, 2)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">持仓收益率</div><div class="strong ' + esc(colorClassForNumber(snapshot && snapshot.position_return_pct)) + '">' + esc(fmtSignedPct(snapshot && snapshot.position_return_pct)) + '</div></div>' +
+      '<div class="trend-info-card"><div class="muted">总浮盈亏</div><div class="strong ' + esc(colorClassForNumber(pnl)) + '">' + esc(fmtSignedNum(pnl, 2)) + '</div></div>' +
+      '<div class="trend-info-card"><div class="muted">持仓收益率</div><div class="strong ' + esc(colorClassForNumber(returnPct)) + '">' + esc(fmtSignedPct(returnPct)) + '</div></div>' +
       '<div class="trend-info-card"><div class="muted">当日收益参考</div><div class="strong ' + esc(colorClassForNumber(snapshot && snapshot.day_profit)) + '">' + esc(fmtSignedNum(snapshot && snapshot.day_profit, 2)) + '</div><div class="muted">' + esc(getSnapshotProfitMetaText(snapshot)) + '</div></div>' +
       '<div class="trend-info-card"><div class="muted">数据来源</div><div class="strong">' + esc(getSnapshotDataSourceLabel(snapshot)) + '</div><div class="muted">' + esc(snapshotSourceMetaText || '-') + '</div></div>' +
       '</div>' +
@@ -1478,8 +1530,8 @@
     if (key === 'day_profit') return snapshot && snapshot.day_profit;
     if (key === 'recorded_amount') return getRecordedAmount(position);
     if (key === 'position_amount') return getLiveAmount(position, snapshot);
-    if (key === 'position_return_pct') return snapshot && snapshot.position_return_pct;
-    if (key === 'position_pnl') return snapshot && snapshot.position_pnl;
+    if (key === 'position_return_pct') return getPositionReturnPct(position, snapshot);
+    if (key === 'position_pnl') return getPositionPnl(position, snapshot);
     if (key === 'sector_board') return snapshot && snapshot.sector_board;
     return null;
   }
@@ -1599,10 +1651,10 @@
     var summary = getDashboardSummary();
     var cards = [
       { title: '持仓数量', value: String(summary.positions.length), helper: '已录入基金 / ETF 数量' },
-      { title: '持仓市值', value: fmtNum(summary.totalAmount, 2), helper: summary.latestSnapshotUpdatedAt ? ('按当前累计收益口径计算，更新于 ' + fmtDateTime(summary.latestSnapshotUpdatedAt)) : '按当前累计收益口径计算' },
+      { title: '持仓市值', value: fmtNum(summary.totalAmount, 2), helper: summary.latestSnapshotUpdatedAt ? ('按最新净值/累计收益口径计算，更新于 ' + fmtDateTime(summary.latestSnapshotUpdatedAt)) : '按最新净值/累计收益口径计算，不含盘中预估涨跌' },
       { title: '记录投入金额', value: fmtNum(summary.totalRecordedAmount, 2), helper: '按录入时保存的投入金额汇总，不会随行情自动变化' },
-      { title: '当日收益参考', value: fmtNum(summary.totalDayProfit, 2), helper: '仅在存在盘中估值或当日行情时计入', className: colorClassForNumber(summary.totalDayProfit) },
-      { title: '总浮盈亏', value: fmtNum(summary.totalPnl, 2), helper: '中国基金预估净值仅影响当日参考，不直接改写累计收益', className: colorClassForNumber(summary.totalPnl) },
+      { title: '当日收益参考', value: fmtNum(summary.totalDayProfit, 2), helper: '仅作盘中参考，不参与持仓市值和累计浮盈亏', className: colorClassForNumber(summary.totalDayProfit) },
+      { title: '总浮盈亏', value: fmtNum(summary.totalPnl, 2), helper: '持仓市值 - 记录投入金额，不包含盘中预估涨跌', className: colorClassForNumber(summary.totalPnl) },
       { title: '数据语义分布', value: '官方净值 ' + summary.officialNavOnlyCount + ' / 延迟报价 ' + summary.delayedQuoteCount, helper: summary.fallbackCount > 0 ? ('另有 ' + summary.fallbackCount + ' 个持仓使用系统兜底值') : '页面会区分估值、官方净值、实时价格与延迟报价' }
     ];
     el.innerHTML = cards.map(function (card) {
@@ -1712,6 +1764,8 @@
       var sector = snapshot && snapshot.sector_board ? snapshot.sector_board : '-';
       var recordedAmount = getRecordedAmount(p);
       var liveAmount = getLiveAmount(p, snapshot);
+      var positionPnl = getPositionPnl(p, snapshot);
+      var positionReturnPct = getPositionReturnPct(p, snapshot);
       var lastNavValue = getSnapshotLastNavValue(snapshot);
       var lastNavDateText = getSnapshotLastNavDateText(snapshot);
       var lastNavChangeText = getSnapshotLastNavChangeText(snapshot);
@@ -1728,8 +1782,8 @@
         '<td class="num ' + esc(colorClassForNumber(snapshot && snapshot.day_profit)) + '"><div>' + esc(fmtNum(snapshot && snapshot.day_profit, 2)) + '</div><div class="muted">' + esc(getSnapshotProfitMetaText(snapshot)) + '</div></td>' +
         '<td class="num">' + esc(fmtNum(recordedAmount, 2)) + '</td>' +
         '<td class="num">' + esc(fmtNum(liveAmount, 2)) + '</td>' +
-        '<td class="num ' + esc(colorClassForNumber(snapshot && snapshot.position_pnl)) + '">' + esc(fmtNum(snapshot && snapshot.position_pnl, 2)) + '</td>' +
-        '<td class="num ' + esc(colorClassForNumber(snapshot && snapshot.position_return_pct)) + '">' + esc(fmtPct(snapshot && snapshot.position_return_pct)) + '</td>' +
+        '<td class="num ' + esc(colorClassForNumber(positionPnl)) + '">' + esc(fmtNum(positionPnl, 2)) + '</td>' +
+        '<td class="num ' + esc(colorClassForNumber(positionReturnPct)) + '">' + esc(fmtPct(positionReturnPct)) + '</td>' +
         '<td><div>' + esc(getSnapshotDataSourceLabel(snapshot)) + '</div><div class="muted">' + esc(getSnapshotSourceMetaText(snapshot)) + '</div><div class="semantic-pill-row">' + renderSnapshotSemanticPills(snapshot) + '</div></td>' +
         '<td><div>' + esc(p.last_buy_date || '-') + '</div><div class="muted">' + esc(p.notes || '-') + '</div></td>' +
         '<td class="actions-cell">' +
@@ -1857,12 +1911,17 @@
           : state.positions.find(function (p) { return String(p.code || '').toUpperCase() === String(code || '').toUpperCase(); });
         var snapshot = position ? summary.snapshotMap[String(position.id)] : null;
         var isFund = position && position.asset_type === 'cn_fund';
+        var liveAmount = getLiveAmount(position, item);
+        var positionReturnPct = getPositionReturnPct(position, item);
+        var adviceDayChange = item.day_change_pct != null ? item.day_change_pct : item.dayChangePct;
+        var snapshotDayChange = snapshot ? (snapshot.day_change_pct != null ? snapshot.day_change_pct : snapshot.dayChangePct) : null;
+        var effectiveDayChange = snapshot ? snapshotDayChange : adviceDayChange;
         var metrics = '' +
           renderMetricPill('仓位', item.weight_pct != null || item.weightPct != null ? fmtPct(item.weight_pct != null ? item.weight_pct : item.weightPct) : null) +
           renderMetricPill('主题', item.sector_board || item.sectorBoard || '-') +
-          renderMetricPill('今日涨跌', item.day_change_pct != null || item.dayChangePct != null ? fmtSignedPct(item.day_change_pct != null ? item.day_change_pct : item.dayChangePct) : null, colorClassForNumber(item.day_change_pct != null ? item.day_change_pct : item.dayChangePct)) +
-          renderMetricPill('持仓收益', item.position_return_pct != null || item.positionReturnPct != null ? fmtSignedPct(item.position_return_pct != null ? item.position_return_pct : item.positionReturnPct) : null, colorClassForNumber(item.position_return_pct != null ? item.position_return_pct : item.positionReturnPct)) +
-          renderMetricPill('持仓市值', item.position_amount != null || item.positionAmount != null ? fmtNum(item.position_amount != null ? item.position_amount : item.positionAmount, 2) : null);
+          renderMetricPill('今日涨跌', effectiveDayChange != null ? fmtSignedPct(effectiveDayChange) : null, colorClassForNumber(effectiveDayChange)) +
+          renderMetricPill('持仓收益', positionReturnPct != null ? fmtSignedPct(positionReturnPct) : null, colorClassForNumber(positionReturnPct)) +
+          renderMetricPill('持仓市值', liveAmount != null ? fmtNum(liveAmount, 2) : null);
         var actions = '';
         if (position) {
           actions += '<button class="btn btn-secondary btn-sm" type="button" data-advice-focus-position="' + esc(position.id) + '">定位持仓</button>';
@@ -1993,15 +2052,27 @@
   }
 
   function setSectionLoading() {
-    $('summary-grid').innerHTML = '';
+    if ($('summary-grid')) {
+      $('summary-grid').innerHTML = '';
+    }
     if ($('dashboard-status')) {
       $('dashboard-status').innerHTML = '';
     }
-    $('positions').innerHTML = '<div class="muted">加载中...</div>';
-    $('news').innerHTML = '<div class="muted">加载中...</div>';
-    $('advice-trace').innerHTML = '<div class="muted">加载中...</div>';
-    $('advice-latest').innerHTML = '<div class="muted">加载中...</div>';
-    $('advice-history').innerHTML = '<div class="muted">加载中...</div>';
+    if ($('positions')) {
+      $('positions').innerHTML = '<div class="muted">加载中...</div>';
+    }
+    if ($('news')) {
+      $('news').innerHTML = '<div class="muted">加载中...</div>';
+    }
+    if ($('advice-trace')) {
+      $('advice-trace').innerHTML = '<div class="muted">加载中...</div>';
+    }
+    if ($('advice-latest')) {
+      $('advice-latest').innerHTML = '<div class="muted">加载中...</div>';
+    }
+    if ($('advice-history')) {
+      $('advice-history').innerHTML = '<div class="muted">加载中...</div>';
+    }
   }
 
   async function loadFundEstimate() {
@@ -2181,9 +2252,12 @@
   }
 
   function startDashboardAutoRefresh() {
+    if (!hasDashboardSurface()) {
+      return;
+    }
     stopDashboardAutoRefresh();
     state.dashboardRefreshTimer = setInterval(function () {
-      if (document.hidden || state.dashboardRefreshInFlight || !ensureAuthedOrRedirect()) {
+      if (document.hidden || state.dashboardRefreshInFlight || !ensureAuthedOrRedirect() || !hasDashboardSurface()) {
         return;
       }
       state.dashboardRefreshInFlight = true;
@@ -2243,6 +2317,9 @@
 
   async function loadDashboard(options) {
     options = options || {};
+    if (!hasDashboardSurface()) {
+      return;
+    }
     if (!ensureAuthedOrRedirect()) return;
     if (!options.silent) {
       setSectionLoading();
@@ -2251,22 +2328,30 @@
       setAdviceStatus('', false);
     }
 
-    var requests = {
-      user: api.apiFetch('/api/auth/me', { method: 'GET' }),
-      positions: api.apiFetch('/api/positions', { method: 'GET' }),
-      snapshots: api.apiFetch('/api/market/snapshots', { method: 'GET' }),
-      news: api.apiFetch('/api/news', { method: 'GET' }),
-      latestAdvice: api.apiFetch('/api/advice/latest', { method: 'GET' }),
-      history: api.apiFetch('/api/advice/history', { method: 'GET' })
+    var requestFactories = {
+      user: function () { return api.apiFetch('/api/auth/me', { method: 'GET' }); },
+      positions: function () { return api.apiFetch('/api/positions', { method: 'GET' }); },
+      snapshots: function () { return api.apiFetch('/api/market/snapshots', { method: 'GET' }); },
+      news: function () { return api.apiFetch('/api/news', { method: 'GET' }); },
+      latestAdvice: function () { return api.apiFetch('/api/advice/latest', { method: 'GET' }); },
+      history: function () { return api.apiFetch('/api/advice/history', { method: 'GET' }); }
     };
+    var keys = getDashboardRequestKeys();
 
-    state.panelErrors.snapshots = '';
-    state.panelErrors.news = '';
-    state.panelErrors.latestAdvice = '';
-    state.panelErrors.history = '';
+    if (keys.indexOf('snapshots') >= 0) {
+      state.panelErrors.snapshots = '';
+    }
+    if (keys.indexOf('news') >= 0) {
+      state.panelErrors.news = '';
+    }
+    if (keys.indexOf('latestAdvice') >= 0) {
+      state.panelErrors.latestAdvice = '';
+    }
+    if (keys.indexOf('history') >= 0) {
+      state.panelErrors.history = '';
+    }
 
-    var keys = Object.keys(requests);
-    var results = await Promise.allSettled(keys.map(function (key) { return requests[key]; }));
+    var results = await Promise.allSettled(keys.map(function (key) { return requestFactories[key](); }));
     var fatalError = null;
 
     results.forEach(function (result, index) {
@@ -2311,15 +2396,33 @@
       }
     });
 
+    if (keys.indexOf('positions') === -1 && !hasEl('positions')) {
+      state.positions = Array.isArray(state.positions) ? state.positions : [];
+    }
+    if (keys.indexOf('snapshots') === -1 && !hasEl('summary-grid') && !hasEl('positions')) {
+      state.snapshots = Array.isArray(state.snapshots) ? state.snapshots : [];
+    }
+    if (keys.indexOf('news') === -1 && !hasEl('news')) {
+      state.news = hasEl('news') ? state.news : { market_news: [], position_news: [] };
+    }
+    if (keys.indexOf('latestAdvice') === -1 && !hasEl('advice-latest') && !hasEl('advice-trace')) {
+      state.latestAdvice = hasEl('advice-latest') || hasEl('advice-trace') ? state.latestAdvice : null;
+    }
+    if (keys.indexOf('history') === -1 && !hasEl('advice-history')) {
+      state.adviceHistory = hasEl('advice-history') ? state.adviceHistory : [];
+    }
+
     if (fatalError) {
-      $('positions').innerHTML = '<div class="error">' + esc(fatalError) + '</div>';
+      if ($('positions')) {
+        $('positions').innerHTML = '<div class="error">' + esc(fatalError) + '</div>';
+      }
       setCurrentUsername('加载失败');
       throw new Error(fatalError);
     }
 
     renderAll();
     var activeTaskId = getStoredAdviceTaskId();
-    if (activeTaskId) {
+    if (activeTaskId && (hasEl('advice-latest') || hasEl('advice-trace') || hasEl('advice-history'))) {
       resumeAdviceTask(activeTaskId, { silent: true });
     }
   }
@@ -2364,19 +2467,26 @@
   }
 
   function bind() {
-    $('btn-logout').addEventListener('click', function () {
-      api.clearToken();
-      window.location.href = '/login';
-    });
-
-    $('btn-refresh').addEventListener('click', function () {
-      loadDashboard({ silent: false, preserveStatus: true }).catch(function (e) {
-        setAdviceStatus(e && e.message ? e.message : '刷新失败', true);
+    if (!api) return;
+    if (hasEl('btn-logout')) {
+      $('btn-logout').addEventListener('click', function () {
+        api.clearToken();
+        window.location.href = '/login';
       });
-    });
+    }
+
+    if (hasEl('btn-refresh') && hasDashboardSurface()) {
+      $('btn-refresh').addEventListener('click', function () {
+        loadDashboard({ silent: false, preserveStatus: true }).catch(function (e) {
+          if (hasEl('advice-status')) {
+            setAdviceStatus(e && e.message ? e.message : '刷新失败', true);
+          }
+        });
+      });
+    }
 
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && !state.dashboardRefreshInFlight) {
+      if (!document.hidden && !state.dashboardRefreshInFlight && hasDashboardSurface()) {
         state.dashboardRefreshInFlight = true;
         loadDashboard({ silent: true, preserveStatus: true }).catch(function () {
         }).finally(function () {
@@ -2390,209 +2500,245 @@
       stopTrendRefreshTimer();
     });
 
-    $('btn-open-fund-leaders').addEventListener('click', function () {
-      openFundLeadersModal();
-    });
+    if (hasEl('btn-open-fund-leaders')) {
+      $('btn-open-fund-leaders').addEventListener('click', function () {
+        openFundLeadersModal();
+      });
+    }
 
-    $('btn-close-fund-leaders-modal').addEventListener('click', function () {
-      closeFundLeadersModal();
-    });
-
-    $('btn-generate-advice').addEventListener('click', function () {
-      generateAdvice();
-    });
-
-    $('btn-fund-estimate').addEventListener('click', function () {
-      loadFundEstimate();
-    });
-
-    $('btn-add-position').addEventListener('click', function () {
-      resetPositionForm();
-      openPositionModal();
-    });
-
-    $('btn-close-position-modal').addEventListener('click', function () {
-      closePositionModal();
-    });
-
-    $('btn-resolve-position').addEventListener('click', function () {
-      resolvePosition();
-    });
-
-    var positionForm = getPositionForm();
-    var positionCodeInput = positionForm.elements.namedItem('code');
-
-    positionCodeInput.addEventListener('blur', function () {
-      resolvePosition({ silent: true });
-    });
-
-    positionCodeInput.addEventListener('input', function () {
-      positionForm.elements.namedItem('asset_type').value = '';
-      positionForm.elements.namedItem('market').value = '';
-      positionForm.elements.namedItem('currency').value = '';
-      positionForm.elements.namedItem('resolved_code').value = '';
-      positionForm.elements.namedItem('resolved_name').value = '';
-      updatePositionIdentityView(null, { emptyText: '输入代码后自动识别基金 / ETF 类型' });
-      setCreateStatus('', false);
-    });
-
-    positionCodeInput.addEventListener('keydown', function (e) {
-      if (e && e.key === 'Enter') {
-        e.preventDefault();
-        resolvePosition();
-      }
-    });
-
-    $('btn-cancel-edit').addEventListener('click', function () {
-      closePositionModal();
-    });
-
-    $('fund-estimate-code').addEventListener('keydown', function (e) {
-      if (e && e.key === 'Enter') {
-        e.preventDefault();
-        loadFundEstimate();
-      }
-    });
-
-    positionForm.addEventListener('submit', function (e) {
-      e.preventDefault();
-      savePosition(e.target);
-    });
-
-    $('advice-latest').addEventListener('click', function (e) {
-      var t = e.target;
-      if (!t || !t.getAttribute) return;
-      var focusId = t.getAttribute('data-advice-focus-position');
-      if (focusId) {
-        var row = $('positions').querySelector('[data-position-row-id="' + String(focusId).replace(/"/g, '') + '"]');
-        if (row && row.scrollIntoView) {
-          row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-        return;
-      }
-      var trendId = t.getAttribute('data-advice-open-trend');
-      if (trendId) {
-        toggleTrend(trendId);
-      }
-    });
-
-    $('positions').addEventListener('click', function (e) {
-      var t = e.target;
-      if (!t || !t.getAttribute) return;
-      var sortTarget = findAttrTarget(t, 'data-position-sort');
-      if (sortTarget) {
-        var sortKey = sortTarget.getAttribute('data-position-sort');
-        if (state.positionSortKey === sortKey) {
-          state.positionSortOrder = state.positionSortOrder === 'asc' ? 'desc' : 'asc';
-        } else {
-          state.positionSortKey = sortKey;
-          state.positionSortOrder = 'desc';
-        }
-        renderPositions();
-        return;
-      }
-      var action = t.getAttribute('data-action');
-      var id = t.getAttribute('data-id');
-      if (action === 'delete') {
-        deletePosition(id);
-      } else if (action === 'edit') {
-        var position = state.positions.find(function (item) { return String(item.id) === String(id); });
-        if (position) {
-          setPositionForm(position);
-        }
-      } else if (action === 'toggle-trend') {
-        toggleTrend(id);
-      }
-    });
-
-    $('btn-close-trend-modal').addEventListener('click', function () {
-      closeTrendModal();
-    });
-
-    $('trend-modal').addEventListener('click', function (e) {
-      if (e.target === $('trend-modal')) {
-        closeTrendModal();
-      }
-    });
-
-    $('fund-leaders-modal').addEventListener('click', function (e) {
-      if (e.target === $('fund-leaders-modal')) {
+    if (hasEl('btn-close-fund-leaders-modal')) {
+      $('btn-close-fund-leaders-modal').addEventListener('click', function () {
         closeFundLeadersModal();
-      }
-    });
+      });
+    }
 
-    $('position-modal').addEventListener('click', function (e) {
-      if (e.target === $('position-modal')) {
+    if (hasEl('btn-generate-advice')) {
+      $('btn-generate-advice').addEventListener('click', function () {
+        generateAdvice();
+      });
+    }
+
+    if (hasEl('btn-fund-estimate')) {
+      $('btn-fund-estimate').addEventListener('click', function () {
+        loadFundEstimate();
+      });
+    }
+
+    if (hasEl('btn-add-position')) {
+      $('btn-add-position').addEventListener('click', function () {
+        resetPositionForm();
+        openPositionModal();
+      });
+    }
+
+    if (hasEl('btn-close-position-modal')) {
+      $('btn-close-position-modal').addEventListener('click', function () {
         closePositionModal();
-      }
-    });
+      });
+    }
 
-    $('trend-modal-body').addEventListener('mousemove', function (e) {
-      updateTrendChartTooltip(e);
-    });
+    if (hasEl('btn-resolve-position')) {
+      $('btn-resolve-position').addEventListener('click', function () {
+        resolvePosition();
+      });
+    }
 
-    $('trend-modal-body').addEventListener('mouseleave', function (e) {
-      hideTrendChartTooltip(e);
-    });
+    var positionForm = hasEl('form-position') ? getPositionForm() : null;
+    var positionCodeInput = positionForm ? positionForm.elements.namedItem('code') : null;
 
-    $('trend-modal-body').addEventListener('click', function (e) {
-      var t = e.target;
-      if (!t || !t.getAttribute) return;
-      var tab = t.getAttribute('data-trend-tab');
-      if (tab) {
-        state.trendModalTab = tab;
-        renderTrendModal();
-        if (tab === 'intraday') {
-          startTrendRefreshTimer();
-        } else {
-          stopTrendRefreshTimer();
+    if (positionCodeInput) {
+      positionCodeInput.addEventListener('blur', function () {
+        resolvePosition({ silent: true });
+      });
+
+      positionCodeInput.addEventListener('input', function () {
+        positionForm.elements.namedItem('asset_type').value = '';
+        positionForm.elements.namedItem('market').value = '';
+        positionForm.elements.namedItem('currency').value = '';
+        positionForm.elements.namedItem('resolved_code').value = '';
+        positionForm.elements.namedItem('resolved_name').value = '';
+        updatePositionIdentityView(null, { emptyText: '输入代码后自动识别基金 / ETF 类型' });
+        setCreateStatus('', false);
+      });
+
+      positionCodeInput.addEventListener('keydown', function (e) {
+        if (e && e.key === 'Enter') {
+          e.preventDefault();
+          resolvePosition();
         }
-        return;
-      }
-      var range = t.getAttribute('data-history-range');
-      if (range) {
-        state.trendHistoryRange = range;
-        state.trendHistoryPage = 1;
-        renderTrendModal();
-        return;
-      }
-      var pageSize = t.getAttribute('data-history-page-size');
-      if (pageSize) {
-        state.trendHistoryPageSize = Number(pageSize) || 20;
-        state.trendHistoryPage = 1;
-        renderTrendModal();
-        return;
-      }
-      var pageAction = t.getAttribute('data-history-page');
-      if (pageAction === 'prev') {
-        state.trendHistoryPage = Math.max(1, state.trendHistoryPage - 1);
-        renderTrendModal();
-        return;
-      }
-      if (pageAction === 'next') {
-        state.trendHistoryPage = state.trendHistoryPage + 1;
-        renderTrendModal();
-        return;
-      }
-      var refreshTrend = t.getAttribute('data-trend-refresh');
-      if (refreshTrend) {
-        var currentPosition = getTrendModalPosition();
-        if (currentPosition) {
-          loadTrendForPosition(currentPosition, { force: true });
+      });
+    }
+
+    if (hasEl('btn-cancel-edit')) {
+      $('btn-cancel-edit').addEventListener('click', function () {
+        closePositionModal();
+      });
+    }
+
+    if (hasEl('fund-estimate-code')) {
+      $('fund-estimate-code').addEventListener('keydown', function (e) {
+        if (e && e.key === 'Enter') {
+          e.preventDefault();
+          loadFundEstimate();
         }
-        return;
-      }
-      var nav = t.getAttribute('data-trend-nav');
-      if (nav === 'prev') {
-        openSiblingTrend(-1);
-      } else if (nav === 'next') {
-        openSiblingTrend(1);
-      }
-    });
+      });
+    }
+
+    if (positionForm) {
+      positionForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        savePosition(e.target);
+      });
+    }
+
+    if (hasEl('advice-latest') && hasEl('positions')) {
+      $('advice-latest').addEventListener('click', function (e) {
+        var t = e.target;
+        if (!t || !t.getAttribute) return;
+        var focusId = t.getAttribute('data-advice-focus-position');
+        if (focusId) {
+          var row = $('positions').querySelector('[data-position-row-id="' + String(focusId).replace(/"/g, '') + '"]');
+          if (row && row.scrollIntoView) {
+            row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          return;
+        }
+        var trendId = t.getAttribute('data-advice-open-trend');
+        if (trendId) {
+          toggleTrend(trendId);
+        }
+      });
+    }
+
+    if (hasEl('positions')) {
+      $('positions').addEventListener('click', function (e) {
+        var t = e.target;
+        if (!t || !t.getAttribute) return;
+        var sortTarget = findAttrTarget(t, 'data-position-sort');
+        if (sortTarget) {
+          var sortKey = sortTarget.getAttribute('data-position-sort');
+          if (state.positionSortKey === sortKey) {
+            state.positionSortOrder = state.positionSortOrder === 'asc' ? 'desc' : 'asc';
+          } else {
+            state.positionSortKey = sortKey;
+            state.positionSortOrder = 'desc';
+          }
+          renderPositions();
+          return;
+        }
+        var action = t.getAttribute('data-action');
+        var id = t.getAttribute('data-id');
+        if (action === 'delete') {
+          deletePosition(id);
+        } else if (action === 'edit') {
+          var position = state.positions.find(function (item) { return String(item.id) === String(id); });
+          if (position) {
+            setPositionForm(position);
+          }
+        } else if (action === 'toggle-trend') {
+          toggleTrend(id);
+        }
+      });
+    }
+
+    if (hasEl('btn-close-trend-modal')) {
+      $('btn-close-trend-modal').addEventListener('click', function () {
+        closeTrendModal();
+      });
+    }
+
+    if (hasEl('trend-modal')) {
+      $('trend-modal').addEventListener('click', function (e) {
+        if (e.target === $('trend-modal')) {
+          closeTrendModal();
+        }
+      });
+    }
+
+    if (hasEl('fund-leaders-modal')) {
+      $('fund-leaders-modal').addEventListener('click', function (e) {
+        if (e.target === $('fund-leaders-modal')) {
+          closeFundLeadersModal();
+        }
+      });
+    }
+
+    if (hasEl('position-modal')) {
+      $('position-modal').addEventListener('click', function (e) {
+        if (e.target === $('position-modal')) {
+          closePositionModal();
+        }
+      });
+    }
+
+    if (hasEl('trend-modal-body')) {
+      $('trend-modal-body').addEventListener('mousemove', function (e) {
+        updateTrendChartTooltip(e);
+      });
+
+      $('trend-modal-body').addEventListener('mouseleave', function (e) {
+        hideTrendChartTooltip(e);
+      });
+
+      $('trend-modal-body').addEventListener('click', function (e) {
+        var t = e.target;
+        if (!t || !t.getAttribute) return;
+        var tab = t.getAttribute('data-trend-tab');
+        if (tab) {
+          state.trendModalTab = tab;
+          renderTrendModal();
+          if (tab === 'intraday') {
+            startTrendRefreshTimer();
+          } else {
+            stopTrendRefreshTimer();
+          }
+          return;
+        }
+        var range = t.getAttribute('data-history-range');
+        if (range) {
+          state.trendHistoryRange = range;
+          state.trendHistoryPage = 1;
+          renderTrendModal();
+          return;
+        }
+        var pageSize = t.getAttribute('data-history-page-size');
+        if (pageSize) {
+          state.trendHistoryPageSize = Number(pageSize) || 20;
+          state.trendHistoryPage = 1;
+          renderTrendModal();
+          return;
+        }
+        var pageAction = t.getAttribute('data-history-page');
+        if (pageAction === 'prev') {
+          state.trendHistoryPage = Math.max(1, state.trendHistoryPage - 1);
+          renderTrendModal();
+          return;
+        }
+        if (pageAction === 'next') {
+          state.trendHistoryPage = state.trendHistoryPage + 1;
+          renderTrendModal();
+          return;
+        }
+        var refreshTrend = t.getAttribute('data-trend-refresh');
+        if (refreshTrend) {
+          var currentPosition = getTrendModalPosition();
+          if (currentPosition) {
+            loadTrendForPosition(currentPosition, { force: true });
+          }
+          return;
+        }
+        var nav = t.getAttribute('data-trend-nav');
+        if (nav === 'prev') {
+          openSiblingTrend(-1);
+        } else if (nav === 'next') {
+          openSiblingTrend(1);
+        }
+      });
+    }
 
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
-        if (!($('position-modal') && $('position-modal').hidden)) {
+        if (hasEl('position-modal') && !$('position-modal').hidden) {
           closePositionModal();
           return;
         }
@@ -2614,11 +2760,17 @@
     });
 
     ensureAuthedOrRedirect();
-    resetPositionForm();
+    if (positionForm) {
+      resetPositionForm();
+    }
     startDashboardAutoRefresh();
-    loadDashboard().catch(function (e) {
-      setAdviceStatus(e && e.message ? e.message : '初始化失败', true);
-    });
+    if (hasDashboardSurface()) {
+      loadDashboard().catch(function (e) {
+        if (hasEl('advice-status')) {
+          setAdviceStatus(e && e.message ? e.message : '初始化失败', true);
+        }
+      });
+    }
   }
 
   bind();

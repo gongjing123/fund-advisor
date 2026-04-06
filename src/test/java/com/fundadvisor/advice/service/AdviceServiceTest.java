@@ -6,6 +6,7 @@ import com.fundadvisor.advice.dto.NewPositionAdviceItem;
 import com.fundadvisor.advice.mapper.AdviceReportMapper;
 import com.fundadvisor.advice.mapper.AdviceTaskMapper;
 import com.fundadvisor.integration.llm.LlmService;
+import com.fundadvisor.market.service.CnMarketService;
 import com.fundadvisor.market.service.MarketSnapshotService;
 import com.fundadvisor.news.service.NewsService;
 import com.fundadvisor.position.mapper.PositionMapper;
@@ -34,6 +35,18 @@ class AdviceServiceTest {
         assertThat(prompt).contains("对于 market=CN 的 new_position_advice，只能推荐普通用户无需证券开户、可在支付宝等场外渠道直接购买的公募基金；asset_type 必须为 cn_fund");
         assertThat(prompt).contains("严禁推荐中国 ETF、LOF、场内基金或任何需要证券账户才能买入的中国标的");
         assertThat(prompt).contains("如果中国候选里没有合适标的，宁可返回空数组，也不要凑数输出不合规建议");
+    }
+
+    @Test
+    void buildPromptShouldBiasTowardShortTermSignals() throws Exception {
+        AdviceService service = service();
+
+        String prompt = invokeBuildPrompt(service, new LinkedHashMap<String, Object>());
+
+        assertThat(prompt).contains("你是一位偏短线交易、强调节奏判断的基金与 ETF 投资顾问");
+        assertThat(prompt).contains("day_change_pct、return_1w、return_1m、return_3m");
+        assertThat(prompt).contains("market_leader_gainers");
+        assertThat(prompt).contains("新增仓位建议应优先选择近期走势更强、新闻情绪更正面、且与市场热点或当日强势方向一致的候选");
     }
 
     @Test
@@ -101,6 +114,7 @@ class AdviceServiceTest {
                 mock(PositionMapper.class),
                 mock(UserMapper.class),
                 mock(MarketSnapshotService.class),
+                mock(CnMarketService.class),
                 mock(NewsService.class),
                 new AdviceRuleEngine(),
                 mock(LlmService.class),

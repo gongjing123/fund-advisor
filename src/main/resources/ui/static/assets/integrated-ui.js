@@ -3,6 +3,7 @@
   if (!api) return;
 
   var SIM_RUN_STORAGE_KEY = 'fund-advisor-active-sim-run';
+  var SNAPSHOT_CACHE_TTL_MS = 15000;
   var state = {
     activeRunId: '',
     simPollToken: 0,
@@ -11,11 +12,24 @@
     simRefreshTimer: null,
     simPreview: null,
     simPreviewLoading: false,
-    simConfirmLoading: false
+    simConfirmLoading: false,
+    snapshots: null,
+    snapshotsLoadedAt: 0,
+    snapshotsPromise: null,
+    reviewYesterday: null,
+    reviewLoading: false
   };
 
   function $(id) {
     return document.getElementById(id);
+  }
+
+  function hasEl(id) {
+    return !!$(id);
+  }
+
+  function hasAnyEl(ids) {
+    return Array.isArray(ids) && ids.some(function (id) { return hasEl(id); });
   }
 
   function findAttrTarget(target, attr) {
@@ -122,6 +136,13 @@
     el.className = 'muted status-line';
   }
 
+  function setReviewStatus(text, tone) {
+    var el = $('review-status');
+    if (!el) return;
+    el.textContent = text || '';
+    setTone(el, tone);
+  }
+
   function setSimStatus(text, tone) {
     var el = $('sim-status');
     if (!el) return;
@@ -211,10 +232,42 @@
   }
 
   function triggerMainRefresh() {
-    var btn = $('btn-refresh');
-    if (btn && btn.click) {
-      btn.click();
+    state.snapshotsLoadedAt = 0;
+    state.snapshots = null;
+    if (hasEl('positions')) {
+      var btn = $('btn-refresh');
+      if (btn && btn.click) {
+        btn.click();
+      }
     }
+  }
+
+  async function refreshReviewPanel() {
+    if (!hasAnyEl(['btn-review-yesterday', 'review-status', 'review-yesterday'])) {
+      return null;
+    }
+    return loadYesterdayReview();
+  }
+
+  async function refreshSimPanel() {
+    if (!hasAnyEl(['sim-status', 'sim-overview', 'sim-performance', 'sim-stage-stats', 'sim-holding-compare', 'sim-latest-run', 'sim-trades'])) {
+      return null;
+    }
+    stopSimPolling();
+    setSimStatus('正在刷新模拟盘...', false);
+    var dashboard = await loadSimDashboard({ preserveStatus: true });
+    if (!dashboard) {
+      return null;
+    }
+    var latestRun = normalizeDashboardLatestRun(dashboard);
+    if (latestRun && (latestRun.status === 'queued' || latestRun.status === 'running')) {
+      resumeSimRun(normalizeRunId(latestRun), { silent: true });
+    } else if (latestRun) {
+      setSimStatus('最新状态：' + formatRunStatus(latestRun.status) + ' / ' + (latestRun.progress || '-'), getRunTone(latestRun.status));
+    } else {
+      setSimStatus('模拟盘已刷新。', 'success');
+    }
+    return dashboard;
   }
 
   function normalizeRunId(run) {
@@ -327,6 +380,8 @@
     var rows = trades.map(function (item) {
       return '<tr>' +
         '<td>' + esc(item.trade_date || item.tradeDate || '-') + '</td>' +
+        '<td>' + esc(item.effective_date || item.effectiveDate || '-') + '</td>' +
+        '<td>' + esc(item.status || '-') + '</td>' +
         '<td>' + esc(formatActionLabel(item.action)) + '</td>' +
         '<td class="num">' + esc(fmtNum(item.units, 4)) + '</td>' +
         '<td class="num">' + esc(fmtNum(item.price, 4)) + '</td>' +
@@ -336,7 +391,7 @@
         '</tr>';
     }).join('');
     el.innerHTML = '<table class="table compact-table">' +
-      '<thead><tr><th>日期</th><th>动作</th><th class="num">份额</th><th class="num">价格</th><th class="num">金额</th><th>备注</th><th>时间</th></tr></thead>' +
+      '<thead><tr><th>提交日</th><th>生效日</th><th>状态</th><th>动作</th><th class="num">份额</th><th class="num">价格</th><th class="num">金额</th><th>备注</th><th>时间</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table>';
   }
 
@@ -345,9 +400,24 @@
     return Array.isArray(data) ? data : [];
   }
 
-  async function fetchSnapshots() {
-    var data = await api.apiFetch('/api/market/snapshots', { method: 'GET' });
-    return data && Array.isArray(data.items) ? data.items : [];
+  async function fetchSnapshots(options) {
+    var opts = options || {};
+    var force = !!opts.force;
+    var now = Date.now();
+    if (!force && state.snapshots && (now - state.snapshotsLoadedAt) < SNAPSHOT_CACHE_TTL_MS) {
+      return state.snapshots;
+    }
+    if (!force && state.snapshotsPromise) {
+      return state.snapshotsPromise;
+    }
+    state.snapshotsPromise = api.apiFetch('/api/market/snapshots', { method: 'GET' }).then(function (data) {
+      state.snapshots = data && Array.isArray(data.items) ? data.items : [];
+      state.snapshotsLoadedAt = Date.now();
+      return state.snapshots;
+    }).finally(function () {
+      state.snapshotsPromise = null;
+    });
+    return state.snapshotsPromise;
   }
 
   async function loadPositionTrades(positionId) {
@@ -479,7 +549,7 @@
         method: 'POST',
         body: JSON.stringify(payload)
       });
-      setPositionActionStatus('持仓动作已完成', 'success');
+      setPositionActionStatus('已提交，将于次日生效（T+1）', 'success');
       await loadPositionTrades(positionId);
       triggerMainRefresh();
       scheduleSimRefresh(800);
@@ -506,26 +576,160 @@
     });
   }
 
+  function reviewWinnerLabel(winner) {
+    if (winner === 'human') return '你更优';
+    if (winner === 'ai') return 'AI 更优';
+    if (winner === 'tie') return '平局';
+    if (winner === 'not_comparable') return '暂不可比';
+    if (winner === 'human_only') return '仅你操作';
+    if (winner === 'ai_only') return '仅 AI 操作';
+    if (winner === 'none') return '暂无结论';
+    return winner || '-';
+  }
+
+  function reviewToneClass(winner) {
+    if (winner === 'human') return 'is-positive';
+    if (winner === 'ai') return 'is-negative';
+    if (winner === 'tie') return 'is-muted';
+    if (winner === 'human_only' || winner === 'ai_only') return 'is-warning';
+    if (winner === 'not_comparable' || winner === 'none') return 'is-muted';
+    return '';
+  }
+
+  function renderReviewSummaryCard(title, summary) {
+    if (!summary) {
+      return '<div class="sim-stat-card"><div class="sim-stat-title">' + esc(title) + '</div><div class="sim-stat-helper">暂无数据</div></div>';
+    }
+    var tradeCount = summary.trade_count != null ? summary.trade_count : summary.tradeCount || 0;
+    var comparableCount = summary.comparable_count != null ? summary.comparable_count : summary.comparableCount || 0;
+    var betterCount = summary.better_count != null ? summary.better_count : summary.betterCount || 0;
+    var worseCount = summary.worse_count != null ? summary.worse_count : summary.worseCount || 0;
+    var flatCount = summary.flat_count != null ? summary.flat_count : summary.flatCount || 0;
+    return '<div class="sim-stat-card">' +
+      '<div class="sim-stat-title">' + esc(title) + '</div>' +
+      '<div class="sim-stat-value">' + esc(fmtSignedPct(summary.score)) + '</div>' +
+      '<div class="sim-stat-helper">动作数 ' + esc(String(tradeCount)) +
+      ' / 可比 ' + esc(String(comparableCount)) +
+      ' / 胜出 ' + esc(String(betterCount)) +
+      ' / 落后 ' + esc(String(worseCount)) +
+      ' / 持平 ' + esc(String(flatCount)) + '</div>' +
+      '</div>';
+  }
+
+  function renderReviewRows(items, mode) {
+    if (!Array.isArray(items) || !items.length) {
+      return '<div class="muted review-empty">暂无数据。</div>';
+    }
+    var rows = items.map(function (item) {
+      var toneClass = reviewToneClass(item.winner);
+      return '<tr>' +
+        '<td><div class="strong">' + esc(item.name || '-') + '</div><div class="muted">' + esc(item.code || '-') + '</div></td>' +
+        '<td>' + esc(formatActionLabel(item.human_action || item.humanAction || '-')) + '</td>' +
+        '<td class="num">' + esc(fmtNum(item.human_trade_price != null ? item.human_trade_price : item.humanTradePrice, 4)) + '</td>' +
+        '<td class="num ' + esc(colorClassForNumber(item.human_score_pct != null ? item.human_score_pct : item.humanScorePct)) + '">' + esc(fmtSignedPct(item.human_score_pct != null ? item.human_score_pct : item.humanScorePct)) + '</td>' +
+        '<td>' + esc(formatActionLabel(item.ai_action || item.aiAction || '-')) + '</td>' +
+        '<td class="num">' + esc(fmtNum(item.ai_trade_price != null ? item.ai_trade_price : item.aiTradePrice, 4)) + '</td>' +
+        '<td class="num ' + esc(colorClassForNumber(item.ai_score_pct != null ? item.ai_score_pct : item.aiScorePct)) + '">' + esc(fmtSignedPct(item.ai_score_pct != null ? item.ai_score_pct : item.aiScorePct)) + '</td>' +
+        '<td><span class="pill review-result-pill ' + esc(toneClass) + '">' + esc(reviewWinnerLabel(item.winner)) + '</span></td>' +
+        '<td>' + esc(item.comment || '-') + '</td>' +
+        '</tr>';
+    }).join('');
+    if (mode === 'single') {
+      return '<table class="table compact-table review-table">' +
+        '<thead><tr><th>标的</th><th>人类动作</th><th class="num">人类价格</th><th class="num">人类得分</th><th>AI 动作</th><th class="num">AI 价格</th><th class="num">AI 得分</th><th>结论</th><th>说明</th></tr></thead>' +
+        '<tbody>' + rows + '</tbody></table>';
+    }
+    return '<table class="table compact-table review-table">' +
+      '<thead><tr><th>标的</th><th>人类动作</th><th class="num">人类价格</th><th class="num">人类得分</th><th>AI 动作</th><th class="num">AI 价格</th><th class="num">AI 得分</th><th>结论</th><th>说明</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>';
+  }
+
+  function renderReviewPanel(review) {
+    var el = $('review-yesterday');
+    if (!el) return;
+    if (!review) {
+      el.innerHTML = renderEmptyState('还没有复盘结果', '点击“复盘昨日操作”后，这里会显示你和 AI 昨天的操作对比。');
+      return;
+    }
+    var compareItems = review.item_comparisons || review.itemComparisons || [];
+    var humanOnlyItems = review.human_only_items || review.humanOnlyItems || [];
+    var aiOnlyItems = review.ai_only_items || review.aiOnlyItems || [];
+    el.innerHTML = '' +
+      '<div class="review-panel">' +
+      '<div class="review-summary-banner ' + esc(reviewToneClass(review.winner)) + '">' +
+      '<div class="review-summary-head">' +
+      '<div class="strong">结论：' + esc(reviewWinnerLabel(review.winner)) + '</div>' +
+      '<div class="muted">复盘日期：' + esc(review.review_date || review.reviewDate || '-') + '</div>' +
+      '</div>' +
+      '<div class="muted">' + esc(review.summary_text || review.summaryText || '') + '</div>' +
+      '</div>' +
+      '<div class="sim-overview-grid review-summary-grid">' +
+      renderReviewSummaryCard('你的昨日动作', review.human_summary || review.humanSummary) +
+      renderReviewSummaryCard('AI 昨日动作', review.ai_summary || review.aiSummary) +
+      '</div>' +
+      '<div class="review-section review-compare-section">' +
+      '<div class="subsection-head"><h3>可比较标的</h3><div class="muted">共 ' + esc(String(compareItems.length)) + ' 项</div></div>' +
+      '<div class="table-wrap review-table-wrap">' + renderReviewRows(compareItems, 'compare') + '</div>' +
+      '</div>' +
+      '<div class="split-grid inner-gap review-split-grid">' +
+      '<section class="sim-panel review-side-panel"><div class="subsection-head"><h3>仅你操作</h3><div class="muted">共 ' + esc(String(humanOnlyItems.length)) + ' 项</div></div><div class="table-wrap review-table-wrap">' + renderReviewRows(humanOnlyItems, 'single') + '</div></section>' +
+      '<section class="sim-panel review-side-panel"><div class="subsection-head"><h3>仅 AI 操作</h3><div class="muted">共 ' + esc(String(aiOnlyItems.length)) + ' 项</div></div><div class="table-wrap review-table-wrap">' + renderReviewRows(aiOnlyItems, 'single') + '</div></section>' +
+      '</div>' +
+      '</div>';
+  }
+
+  async function loadYesterdayReview() {
+    if (!ensureAuthedOrRedirect()) return null;
+    try {
+      state.reviewLoading = true;
+      setButtonBusy('btn-review-yesterday', true, '复盘昨日操作', '复盘中...');
+      setReviewStatus('正在分析昨天你和 AI 的操作...', false);
+      var review = await api.apiFetch('/api/review/yesterday-human-vs-ai', { method: 'GET' });
+      state.reviewYesterday = review || null;
+      renderReviewPanel(state.reviewYesterday);
+      setReviewStatus('复盘完成。', 'success');
+      return state.reviewYesterday;
+    } catch (e) {
+      state.reviewYesterday = null;
+      renderReviewPanel(null);
+      setReviewStatus(e && e.message ? e.message : '复盘失败', true);
+      return null;
+    } finally {
+      state.reviewLoading = false;
+      setButtonBusy('btn-review-yesterday', false, '复盘昨日操作', '复盘中...');
+    }
+  }
+
   function renderSimOverview(dashboard) {
     var el = $('sim-overview');
     if (!el) return;
     if (!dashboard) {
-      el.innerHTML = renderEmptyState('模拟盘尚未初始化', '点击上方“初始化模拟盘”，系统会以你当前真实持仓为基础建立 AI 账户：超过 10000 元则按比例压缩，不足 10000 元则保留剩余现金。');
+      el.innerHTML = renderEmptyState('模拟盘尚未初始化', '点击上方“初始化模拟盘”，系统会以你当前真实持仓为基础建立 AI 账户：超过 10000 元则按比例压缩到上限，低于 10000 元则按真实持仓投入并保留剩余现金。');
       return;
     }
     var initialPrincipal = Number(dashboard.initial_principal != null ? dashboard.initial_principal : dashboard.initialPrincipal) || 0;
+    var startingAsset = Number(dashboard.starting_asset != null ? dashboard.starting_asset : dashboard.startingAsset) || 0;
     var latestAsset = Number(dashboard.latest_asset != null ? dashboard.latest_asset : dashboard.latestAsset) || 0;
     var cashBalance = Number(dashboard.cash_balance != null ? dashboard.cash_balance : dashboard.cashBalance) || 0;
     var marketValue = Number(dashboard.market_value != null ? dashboard.market_value : dashboard.marketValue) || 0;
-    var profit = latestAsset - initialPrincipal;
-    var returnPct = initialPrincipal > 0 ? (profit * 100 / initialPrincipal) : 0;
+    var holdingProfit = Number(dashboard.holding_profit != null ? dashboard.holding_profit : dashboard.holdingProfit);
+    if (!isFinite(holdingProfit)) holdingProfit = initialPrincipal > 0 ? (marketValue - initialPrincipal) : 0;
+    var holdingReturnPct = Number(dashboard.holding_return_pct != null ? dashboard.holding_return_pct : dashboard.holdingReturnPct);
+    if (!isFinite(holdingReturnPct)) holdingReturnPct = initialPrincipal > 0 ? (holdingProfit * 100 / initialPrincipal) : 0;
+    var accountProfit = Number(dashboard.account_profit != null ? dashboard.account_profit : dashboard.accountProfit);
+    if (!isFinite(accountProfit)) accountProfit = initialPrincipal > 0 ? (latestAsset - initialPrincipal) : 0;
+    var accountReturnPct = Number(dashboard.account_return_pct != null ? dashboard.account_return_pct : dashboard.accountReturnPct);
+    if (!isFinite(accountReturnPct)) accountReturnPct = initialPrincipal > 0 ? (accountProfit * 100 / initialPrincipal) : 0;
     var cards = [
-      { title: '初始本金上限', value: fmtNum(initialPrincipal, 2), helper: 'AI 账户总本金上限为 10000 元' },
-      { title: '当前总资产', value: fmtNum(latestAsset, 2), helper: '现金 + 持仓市值', className: colorClassForNumber(profit) },
+      { title: '初始投入本金', value: fmtNum(initialPrincipal, 2), helper: '初始化时按真实持仓镜像进入 AI 账户的本金' },
+      { title: '当前总资产', value: fmtNum(latestAsset, 2), helper: '现金 + 持仓市值', className: colorClassForNumber(accountProfit) },
       { title: '现金余额', value: fmtNum(cashBalance, 2), helper: '可用于下一次买入的现金' },
       { title: '持仓市值', value: fmtNum(marketValue, 2), helper: '按实时净值 / 价格估算' },
-      { title: '累计收益', value: fmtSignedNum(profit, 2), helper: '当前总资产 - 初始本金', className: colorClassForNumber(profit) },
-      { title: '累计收益率', value: fmtSignedPct(returnPct), helper: '按初始本金计算', className: colorClassForNumber(returnPct) }
+      { title: '持仓浮盈亏', value: fmtSignedNum(holdingProfit, 2), helper: '持仓市值 - 初始投入本金，与首页真实持仓口径对齐', className: colorClassForNumber(holdingProfit) },
+      { title: '持仓收益率', value: fmtSignedPct(holdingReturnPct), helper: '按初始投入本金计算的持仓收益率', className: colorClassForNumber(holdingReturnPct) },
+      { title: '账户总收益', value: fmtSignedNum(accountProfit, 2), helper: '持仓市值 - 初始投入本金（不含现金余额）', className: colorClassForNumber(accountProfit) },
+      { title: '账户总收益率', value: fmtSignedPct(accountReturnPct), helper: '按初始投入本金计算，不包含现金余额', className: colorClassForNumber(accountReturnPct) },
+      { title: '账户约束上限', value: '10000', helper: '这是 AI 模拟账户可使用的总本金上限，不等于实际投入本金' }
     ];
     el.innerHTML = '<div class="sim-overview-grid">' + cards.map(function (card) {
       return '<div class="sim-stat-card ' + esc(card.className || '') + '">' +
@@ -721,6 +925,8 @@
     var rows = items.map(function (item) {
       return '<tr>' +
         '<td>' + esc(item.trade_date || item.tradeDate || '-') + '</td>' +
+        '<td>' + esc(item.effective_date || item.effectiveDate || '-') + '</td>' +
+        '<td>' + esc(item.status || '-') + '</td>' +
         '<td>' + esc(formatActionLabel(item.action)) + '</td>' +
         '<td><div class="strong">' + esc(item.name || '-') + '</div><div class="muted">' + esc(item.code || '-') + '</div></td>' +
         '<td class="num">' + esc(fmtNum(item.price, 4)) + '</td>' +
@@ -730,7 +936,7 @@
         '</tr>';
     }).join('');
     el.innerHTML = '<table class="table compact-table">' +
-      '<thead><tr><th>日期</th><th>动作</th><th>标的</th><th class="num">价格</th><th class="num">份额</th><th class="num">金额</th><th>原因</th></tr></thead>' +
+      '<thead><tr><th>提交日</th><th>生效日</th><th>状态</th><th>动作</th><th>标的</th><th class="num">价格</th><th class="num">份额</th><th class="num">金额</th><th>原因</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table>';
   }
 
@@ -800,7 +1006,7 @@
           stopSimPolling();
           await loadSimDashboard({ preserveStatus: true });
           if (run.status === 'completed') {
-            setSimStatus('AI 模拟操盘已完成。', 'success');
+            setSimStatus((run.progress || 'AI 模拟操盘已完成。'), 'success');
           } else {
             setSimStatus(run.error || 'AI 模拟操盘失败。', true);
           }
@@ -822,9 +1028,11 @@
     try {
       setSimStatus('初始化模拟盘中...', false);
       stopSimPolling();
-      await api.apiFetch('/api/sim/init', { method: 'POST' });
+      var initResult = await api.apiFetch('/api/sim/init', { method: 'POST' });
       await loadSimDashboard({ preserveStatus: true });
-      setSimStatus('模拟盘已初始化。', 'success');
+      var investedPrincipal = Number(initResult && (initResult.initial_principal != null ? initResult.initial_principal : initResult.initialPrincipal)) || 0;
+      var cashBalance = Number(initResult && (initResult.cash_balance != null ? initResult.cash_balance : initResult.cashBalance)) || 0;
+      setSimStatus('模拟盘已初始化：投入本金 ' + fmtNum(investedPrincipal, 2) + '，保留现金 ' + fmtNum(cashBalance, 2) + '。', 'success');
     } catch (e) {
       setSimStatus(e && e.message ? e.message : '初始化失败', true);
     }
@@ -868,7 +1076,7 @@
       }
       state.simPreview = preview;
       renderSimPreviewModal(preview);
-      setSimPreviewStatus('请先审核本次拟执行动作，确认后才会真正落库。', false);
+      setSimPreviewStatus('请先审核本次拟执行动作。确认后将提交交易为待生效（T+1），不会立即影响模拟持仓与资产。', false);
       var modal = $('sim-preview-modal');
       if (modal) {
         modal.hidden = false;
@@ -904,7 +1112,7 @@
         throw new Error('未拿到模拟任务 ID');
       }
       closeSimPreviewModal();
-      setSimStatus('已确认执行，正在启动模拟任务...', false);
+      setSimStatus('已确认执行：交易已提交为待生效（T+1）。正在启动模拟任务...', false);
       await resumeSimRun(runId, { silent: true });
     } catch (e) {
       state.simConfirmLoading = false;
@@ -914,6 +1122,9 @@
   }
 
   function scheduleSimRefresh(delayMs) {
+    if (!hasAnyEl(['sim-overview', 'sim-performance', 'sim-stage-stats', 'sim-holding-compare', 'sim-latest-run', 'sim-trades', 'sim-status'])) {
+      return;
+    }
     if (state.simRefreshTimer) {
       clearTimeout(state.simRefreshTimer);
     }
@@ -970,6 +1181,11 @@
   }
 
   function bindSimUi() {
+    var hasReviewUi = hasAnyEl(['btn-review-yesterday', 'review-status', 'review-yesterday']);
+    var hasSimUi = hasAnyEl(['btn-sim-init', 'btn-sim-reset', 'btn-sim-run', 'sim-status', 'sim-overview', 'sim-performance', 'sim-stage-stats', 'sim-holding-compare', 'sim-latest-run', 'sim-trades', 'sim-preview-modal']);
+    if ($('btn-review-yesterday')) {
+      $('btn-review-yesterday').addEventListener('click', loadYesterdayReview);
+    }
     if ($('btn-sim-init')) {
       $('btn-sim-init').addEventListener('click', initSimAccount);
     }
@@ -996,26 +1212,41 @@
         }
       });
     }
-    if ($('btn-refresh')) {
+    if ($('btn-refresh') && hasSimUi) {
       $('btn-refresh').addEventListener('click', function () {
-        scheduleSimRefresh(700);
+        refreshSimPanel().catch(function (e) {
+          setSimStatus(e && e.message ? e.message : '刷新模拟盘失败', true);
+        });
       });
     }
-    if ($('btn-logout')) {
+    if ($('btn-refresh') && hasReviewUi && !hasSimUi) {
+      $('btn-refresh').addEventListener('click', function () {
+        refreshReviewPanel().catch(function (e) {
+          setReviewStatus(e && e.message ? e.message : '刷新复盘失败', true);
+        });
+      });
+    }
+    if ($('btn-logout') && hasSimUi) {
       $('btn-logout').addEventListener('click', function () {
         stopSimPolling();
       });
     }
-    document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) {
-        scheduleSimRefresh(500);
-      }
-    });
-    window.addEventListener('beforeunload', function () {
-      if (state.positionObserver) {
-        state.positionObserver.disconnect();
-      }
-    });
+    if (hasSimUi) {
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) {
+          scheduleSimRefresh(500);
+        }
+      });
+      window.addEventListener('beforeunload', function () {
+        if (state.positionObserver) {
+          state.positionObserver.disconnect();
+        }
+      });
+    }
+    if (hasReviewUi && !state.reviewYesterday) {
+      renderReviewPanel(null);
+      setReviewStatus('点击“复盘昨日操作”后查看结果。', false);
+    }
   }
 
   function bindEscapeKey() {
@@ -1032,10 +1263,18 @@
   }
 
   function init() {
+    var hasPositionUi = hasAnyEl(['positions', 'position-action-modal', 'form-position-action']);
+    var hasSimUi = hasAnyEl(['btn-sim-init', 'btn-sim-reset', 'btn-sim-run', 'sim-status', 'sim-overview', 'sim-performance', 'sim-stage-stats', 'sim-holding-compare', 'sim-latest-run', 'sim-trades', 'sim-preview-modal']);
     bindPositionActionUi();
     bindSimUi();
     bindEscapeKey();
-    syncPositionActionForm();
+    if (hasPositionUi) {
+      syncPositionActionForm();
+    }
+    if (!hasSimUi) {
+      return;
+    }
+    renderSimDashboard(null);
     var storedRunId = getStoredSimRunId();
     if (storedRunId) {
       resumeSimRun(storedRunId, { silent: true });

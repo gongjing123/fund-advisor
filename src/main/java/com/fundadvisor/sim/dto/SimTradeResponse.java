@@ -16,6 +16,8 @@ public class SimTradeResponse {
     private Double price;
     private Double amount;
     private LocalDate tradeDate;
+    private LocalDate effectiveDate;
+    private String status;
     private String reason;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
@@ -44,6 +46,10 @@ public class SimTradeResponse {
     public void setAmount(Double amount) { this.amount = amount; }
     public LocalDate getTradeDate() { return tradeDate; }
     public void setTradeDate(LocalDate tradeDate) { this.tradeDate = tradeDate; }
+    public LocalDate getEffectiveDate() { return effectiveDate; }
+    public void setEffectiveDate(LocalDate effectiveDate) { this.effectiveDate = effectiveDate; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
     public String getReason() { return reason; }
     public void setReason(String reason) { this.reason = reason; }
     public LocalDateTime getCreatedAt() { return createdAt; }

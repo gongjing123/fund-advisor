@@ -11,6 +11,26 @@ public class UiController {
         return "index";
     }
 
+    @GetMapping("/positions")
+    public String positions() {
+        return "redirect:/";
+    }
+
+    @GetMapping("/sim")
+    public String sim() {
+        return "sim";
+    }
+
+    @GetMapping("/review")
+    public String review() {
+        return "review";
+    }
+
+    @GetMapping("/insights")
+    public String insights() {
+        return "insights";
+    }
+
     @GetMapping("/login")
     public String login() {
         return "login";

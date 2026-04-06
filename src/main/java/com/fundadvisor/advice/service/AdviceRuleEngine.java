@@ -3,6 +3,8 @@ package com.fundadvisor.advice.service;
 import com.fundadvisor.advice.dto.DailyAdviceResult;
 import com.fundadvisor.advice.dto.HoldingAdviceItem;
 import com.fundadvisor.advice.dto.NewPositionAdviceItem;
+import com.fundadvisor.market.dto.DailyLeaderItem;
+import com.fundadvisor.market.dto.DailyLeadersResponse;
 import com.fundadvisor.market.dto.SnapshotItem;
 import com.fundadvisor.news.dto.NewsItem;
 import com.fundadvisor.news.dto.NewsResponse;
@@ -542,6 +544,10 @@ public class AdviceRuleEngine {
     }
 
     public List<Map<String, Object>> buildCandidates(List<SnapshotItem> snapshots) {
+        return buildCandidates(snapshots, null);
+    }
+
+    public List<Map<String, Object>> buildCandidates(List<SnapshotItem> snapshots, DailyLeadersResponse dailyLeaders) {
         List<String> heldCodes = new ArrayList<String>();
         for (SnapshotItem snapshot : snapshots) {
             heldCodes.add(snapshot.getCode() == null ? "" : snapshot.getCode().toUpperCase(Locale.US));
@@ -557,8 +563,61 @@ public class AdviceRuleEngine {
         addCandidate(candidates, heldCodes, "021399", "广发中证红利ETF发起式联接A", "CN", "cn_fund", "红利", "defense");
         addCandidate(candidates, heldCodes, "000402", "工银纯债债券A", "CN", "cn_fund", "债券", "defense");
         addCandidate(candidates, heldCodes, "000218", "国泰黄金ETF联接A", "CN", "cn_fund", "黄金", "defense");
+        addDynamicCnFundCandidates(candidates, heldCodes, dailyLeaders);
         return scoreCandidates(candidates, snapshots);
     }
+
+    private void addDynamicCnFundCandidates(List<Map<String, Object>> candidates,
+                                             List<String> heldCodes,
+                                             DailyLeadersResponse dailyLeaders) {
+        if (dailyLeaders == null || dailyLeaders.getGainers() == null) {
+            return;
+        }
+        int added = 0;
+        for (DailyLeaderItem leader : dailyLeaders.getGainers()) {
+            if (leader == null || added >= 4) {
+                break;
+            }
+            String market = normalizeText(leader.getMarket(), "CN");
+            String assetTag = normalizeText(leader.getAssetTag(), "");
+            String code = normalizeText(leader.getCode(), "");
+            String name = normalizeText(leader.getName(), code);
+            if (!"CN".equalsIgnoreCase(market) || code.isEmpty() || name.isEmpty()) {
+                continue;
+            }
+            if (assetTag.toUpperCase(Locale.US).contains("ETF")) {
+                continue;
+            }
+            if (heldCodes.contains(code.toUpperCase(Locale.US)) || containsCandidateCode(candidates, code)) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("code", code);
+            item.put("name", name);
+            item.put("market", "CN");
+            item.put("asset_type", "cn_fund");
+            item.put("theme", inferThemeFromLeader(name, assetTag));
+            item.put("style", "growth");
+            item.put("leader_change_pct", leader.getChangePct());
+            item.put("leader_trade_date", leader.getTradeDate());
+            candidates.add(item);
+            added++;
+        }
+    }
+
+    private boolean containsCandidateCode(List<Map<String, Object>> candidates, String code) {
+        if (candidates == null || code == null || code.trim().isEmpty()) {
+            return false;
+        }
+        String upper = code.toUpperCase(Locale.US);
+        for (Map<String, Object> candidate : candidates) {
+            String existing = candidate == null ? "" : normalizeText((String) candidate.get("code"), "");
+            if (upper.equals(existing.toUpperCase(Locale.US))) {
+                return true;
+            }
+        }
+        return false;
+     }
 
     private void addCandidate(List<Map<String, Object>> candidates,
                               List<String> heldCodes,
@@ -632,11 +691,23 @@ public class AdviceRuleEngine {
             String theme = normalizeText((String) candidate.get("theme"), "均衡配置");
             String style = normalizeText((String) candidate.get("style"), "balanced");
             String market = normalizeText((String) candidate.get("market"), "CN");
+            Double leaderChangePct = candidate.get("leader_change_pct") instanceof Number ? ((Number) candidate.get("leader_change_pct")).doubleValue() : null;
+            String leaderTradeDate = normalizeText((String) candidate.get("leader_trade_date"), "");
             String suggestedPosition = "建议小仓位试探（5%-8%），确认趋势后再决定是否加仓";
             String riskWarning = "需继续观察市场节奏、估值位置和与现有持仓的相关性。";
 
             rationaleParts.add("适合作为当前组合的补充观察标的");
             evidence.add("当前候选主题为" + theme);
+            if (leaderChangePct != null) {
+                score += Math.min(leaderChangePct, 8d) * 1.2d;
+                rationaleParts.add(String.format(Locale.US, "近期表现偏强，最新涨跌约 %.2f%%", leaderChangePct));
+                evidence.add(String.format(Locale.US, "候选在榜单中的最新涨跌约 %.2f%%", leaderChangePct));
+                if (!leaderTradeDate.isEmpty()) {
+                    evidence.add("强势表现日期为" + leaderTradeDate);
+                }
+                suggestedPosition = "建议轻仓试错（3%-6%），若强势延续再考虑分批加仓";
+                riskWarning = "短线强势标的波动会更大，若次日不能延续强势应严格控制仓位和止损节奏。";
+            }
 
             if ("core".equals(style)) {
                 score += 4d;
@@ -664,9 +735,15 @@ public class AdviceRuleEngine {
                 evidence.add("当前组合偏成长，适合补充防守或宽基资产");
             }
             if (growthHeavy && "growth".equals(style)) {
-                score -= 6d;
-                rationaleParts.add("与现有成长主题重合偏高，不宜重仓追入");
-                evidence.add("当前组合已偏成长，继续加同类主题的性价比不高");
+                if (leaderChangePct != null && leaderChangePct >= 2d) {
+                    score -= 1d;
+                    rationaleParts.add("虽然与现有成长方向存在重合，但短线强度仍然突出，可作为快进快出的观察仓位");
+                    evidence.add("候选自身短线涨幅较强，因此保留一定优先级");
+                } else {
+                    score -= 6d;
+                    rationaleParts.add("与现有成长主题重合偏高，不宜重仓追入");
+                    evidence.add("当前组合已偏成长，继续加同类主题的性价比不高");
+                }
             }
             if (!hasDefensive && "defense".equals(style)) {
                 score += 6d;
@@ -788,6 +865,56 @@ public class AdviceRuleEngine {
                 || (isGoldTheme(left) && isGoldTheme(right))
                 || (isDividendTheme(left) && isDividendTheme(right))
                 || (isBroadTheme(left) && isBroadTheme(right));
+    }
+
+    private String inferThemeFromLeader(String name, String assetTag) {
+        String value = normalizeText(name, "") + " " + normalizeText(assetTag, "");
+        if (value.contains("黄金") || value.contains("贵金属")) {
+            return "黄金";
+        }
+        if (value.contains("红利") || value.contains("股息")) {
+            return "红利";
+        }
+        if (value.contains("债")) {
+            return "债券";
+        }
+        if (value.contains("人工智能") || value.contains("AI")) {
+            return "人工智能";
+        }
+        if (value.contains("半导体") || value.contains("芯片")) {
+            return "半导体";
+        }
+        if (value.contains("机器人")) {
+            return "机器人";
+        }
+        if (value.contains("医药") || value.contains("医疗")) {
+            return "医药";
+        }
+        if (value.contains("港股") && value.contains("科技")) {
+            return "港股科技";
+        }
+        if (value.contains("科技")) {
+            return "科技成长";
+        }
+        if (value.contains("创业板")) {
+            return "创业板";
+        }
+        if (value.contains("科创")) {
+            return "科创";
+        }
+        if (value.contains("新能源")) {
+            return "新能源";
+        }
+        if (value.contains("军工")) {
+            return "军工";
+        }
+        if (value.contains("沪深300")) {
+            return "沪深300";
+        }
+        if (value.contains("中证500")) {
+            return "中证500";
+        }
+        return "短线强势";
     }
 
     private String inferSectorFromAssetType(SnapshotItem snapshot) {

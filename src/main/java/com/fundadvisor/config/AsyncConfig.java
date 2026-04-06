@@ -20,6 +20,28 @@ public class AsyncConfig {
         return executor;
     }
 
+    @Bean(name = "marketSnapshotExecutor")
+    public Executor marketSnapshotExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(4);
+        executor.setQueueCapacity(50);
+        executor.setThreadNamePrefix("market-snapshot-");
+        executor.initialize();
+        return executor;
+    }
+
+    @Bean(name = "newsFetchExecutor")
+    public Executor newsFetchExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(4);
+        executor.setQueueCapacity(30);
+        executor.setThreadNamePrefix("news-fetch-");
+        executor.initialize();
+        return executor;
+    }
+
     @Bean(name = "cnFundEstimateSamplingExecutor")
     public Executor cnFundEstimateSamplingExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
