@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 模拟盘 - Fund Advisor</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <header class="topbar topbar-nav-shell">
+    <div>
+      <div class="brand">Fund Advisor</div>
+      <div class="muted">基金 / ETF 单体工作台</div>
+    </div>
+    <nav class="topbar-nav" aria-label="主导航">
+      <a href="/" class="topbar-nav-link">首页 / 持仓</a>
+      <a href="/sim" class="topbar-nav-link is-active">AI 模拟盘</a>
+      <a href="/review" class="topbar-nav-link">复盘</a>
+      <a href="/insights" class="topbar-nav-link">决策信息</a>
+    </nav>
+    <div class="topbar-actions">
+      <div class="topbar-user">当前用户：<span id="current-username">加载中...</span></div>
+      <button id="btn-refresh" class="btn btn-secondary" type="button">刷新模拟盘</button>
+      <button id="btn-logout" class="btn btn-secondary" type="button">退出登录</button>
+    </div>
+  </header>
+
+  <main class="container page-shell">
+    <section class="page-section page-section-core">
+      <div class="page-section-head page-section-head-accent">
+        <div>
+          <h2>AI 模拟盘</h2>
+          <p class="muted">把当前真实持仓镜像成 AI 账户，先生成预览，再确认执行今日模拟操作。</p>
+        </div>
+      </div>
+      <section class="card page-card page-card-primary sim-entry-card sim-entry-card-highlight">
+        <div class="section-head sim-entry-head">
+          <div>
+            <h2>AI 模拟操作</h2>
+            <p class="muted">先初始化模拟盘，再生成今日预览并确认执行；本页集中查看账户概览、收益曲线、运行状态和历史流水。</p>
+          </div>
+          <div class="actions-row compact sim-entry-actions">
+            <button id="btn-sim-init" class="btn btn-secondary" type="button">初始化模拟盘</button>
+            <button id="btn-sim-run" class="btn" type="button">执行今日模拟</button>
+            <button id="btn-sim-reset" class="btn btn-secondary" type="button">重置账户</button>
+          </div>
+        </div>
+        <div id="sim-status" class="muted status-line"></div>
+        <div class="muted sim-entry-note">说明：页面中的“初始投入本金”表示初始化时实际镜像进入 AI 账户的本金；“账户约束上限”表示 AI 账户最多可使用 10000 元。</div>
+        <div id="sim-overview"></div>
+        <div class="sim-entry-detail-grid">
+          <section class="sim-panel">
+            <div class="subsection-head page-subsection-head">
+              <h3>收益曲线</h3>
+            </div>
+            <div id="sim-performance" class="sim-grid"></div>
+          </section>
+          <section class="sim-panel">
+            <div class="subsection-head page-subsection-head">
+              <h3>阶段统计</h3>
+            </div>
+            <div id="sim-stage-stats" class="sim-grid"></div>
+          </section>
+        </div>
+        <div class="sim-entry-detail-grid">
+          <section class="sim-panel">
+            <div class="subsection-head page-subsection-head">
+              <h3>持仓对比</h3>
+            </div>
+            <div id="sim-holding-compare" class="table-wrap"></div>
+          </section>
+          <section class="sim-panel">
+            <div class="subsection-head page-subsection-head">
+              <h3>最近运行</h3>
+            </div>
+            <div id="sim-latest-run"></div>
+          </section>
+        </div>
+        <section class="sim-panel sim-entry-trades-panel">
+          <div class="subsection-head page-subsection-head">
+            <h3>模拟交易流水</h3>
+          </div>
+          <div id="sim-trades" class="table-wrap"></div>
+        </section>
+      </section>
+    </section>
+  </main>
+
+  <div id="position-action-modal" class="modal-backdrop" hidden>
+    <div class="modal-card position-action-modal-card" role="dialog" aria-modal="true" aria-labelledby="position-action-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="position-action-title">持仓动作</h2>
+          <div id="position-action-meta" class="muted">支持加仓、减仓、清仓，并自动写入交易流水；仅在价格口径可交易时自动带入参考价。</div>
+        </div>
+        <button id="btn-close-position-action-modal" class="btn btn-secondary" type="button">关闭</button>
+      </div>
+      <form id="form-position-action" class="form-grid">
+        <input name="position_id" type="hidden" />
+        <label class="full-width">
+          标的
+          <div id="position-action-target" class="position-identity muted">请选择持仓</div>
+        </label>
+        <label>
+          动作
+          <select name="action" required>
+            <option value="BUY">加仓</option>
+            <option value="SELL">减仓</option>
+            <option value="CLOSE">清仓</option>
+          </select>
+        </label>
+        <label>
+          份额
+          <input name="units" type="number" step="0.0001" min="0" placeholder="清仓时可留空" />
+        </label>
+        <label>
+          价格 / 净值
+          <input name="price" type="number" step="0.0001" min="0" required />
+        </label>
+        <label>
+          交易日期
+          <input name="trade_date" type="date" />
+        </label>
+        <label class="full-width">
+          备注
+          <input name="notes" type="text" maxlength="256" placeholder="记录本次操作原因" />
+        </label>
+        <div class="form-actions">
+          <button id="btn-submit-position-action" class="btn" type="submit">提交动作</button>
+          <button id="btn-cancel-position-action" class="btn btn-secondary" type="button">取消</button>
+          <span id="position-action-status" class="muted"></span>
+        </div>
+      </form>
+      <div class="hr"></div>
+      <div class="subsection-head">
+        <h3>交易流水</h3>
+      </div>
+      <div id="position-action-trades" class="table-wrap"></div>
+    </div>
+  </div>
+
+  <div id="sim-preview-modal" class="modal-backdrop" hidden>
+    <div class="modal-card sim-preview-modal-card" role="dialog" aria-modal="true" aria-labelledby="sim-preview-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="sim-preview-title">确认今日 AI 模拟操作</h2>
+          <div class="muted">系统会先生成本次拟执行动作供你审核；只有点击“确认执行”后，才会真正写入模拟交易与持仓。</div>
+        </div>
+        <button id="btn-close-sim-preview-modal" class="btn btn-secondary" type="button">关闭</button>
+      </div>
+      <div id="sim-preview-body"></div>
+      <div class="form-actions sim-preview-actions-row">
+        <button id="btn-sim-preview-confirm" class="btn" type="button">确认执行</button>
+        <button id="btn-cancel-sim-preview" class="btn btn-secondary" type="button">取消</button>
+        <span id="sim-preview-status" class="muted"></span>
+      </div>
+    </div>
+  </div>
+
+  <script src="/assets/api.js"></script>
+  <script src="/assets/index.js"></script>
+  <script src="/assets/integrated-ui.js"></script>
+</body>
+</html>
