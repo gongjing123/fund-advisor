@@ -136,12 +136,13 @@ public class LlmService {
                 log.info("OpenAI-compatible API succeeded: model={}, attempt={}, durationMs={}, responseChars={}",
                         model, attempt, durationMs, fullContent.length());
                 if (fullContent.isEmpty()) {
-                    throw new RuntimeException("LLM returned empty response");
+                    throw new RuntimeException("LLM returned empty response (provider returned no text content; proxy may be incompatible or upstream returned null content)");
                 }
                 return fullContent;
             } catch (Exception e) {
                 lastException = e;
                 long durationMs = System.currentTimeMillis() - startedAt;
+
                 log.warn("OpenAI-compatible API failed: model={}, attempt={}, durationMs={}, type={}, message={}",
                         model,
                         attempt,

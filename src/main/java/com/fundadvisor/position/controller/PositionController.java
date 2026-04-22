@@ -1,10 +1,13 @@
 package com.fundadvisor.position.controller;
 
+import com.fundadvisor.position.dto.PortfolioDailyPnlResponse;
 import com.fundadvisor.position.dto.PositionActionRequest;
+import com.fundadvisor.position.dto.PositionDailyPnlResponse;
 import com.fundadvisor.position.dto.PositionRequest;
 import com.fundadvisor.position.dto.PositionResolveResponse;
 import com.fundadvisor.position.dto.PositionResponse;
 import com.fundadvisor.position.dto.PositionTradeResponse;
+import com.fundadvisor.position.service.PositionDailyPnlService;
 import com.fundadvisor.position.service.PositionService;
 import com.fundadvisor.position.service.PositionTradeService;
 import com.fundadvisor.security.CurrentUserProvider;
@@ -24,13 +27,16 @@ import java.util.List;
 public class PositionController {
     private final PositionService positionService;
     private final PositionTradeService positionTradeService;
+    private final PositionDailyPnlService positionDailyPnlService;
     private final CurrentUserProvider currentUserProvider;
 
     public PositionController(PositionService positionService,
                               PositionTradeService positionTradeService,
+                              PositionDailyPnlService positionDailyPnlService,
                               CurrentUserProvider currentUserProvider) {
         this.positionService = positionService;
         this.positionTradeService = positionTradeService;
+        this.positionDailyPnlService = positionDailyPnlService;
         this.currentUserProvider = currentUserProvider;
     }
 
@@ -77,6 +83,19 @@ public class PositionController {
                                                  HttpServletRequest request) {
         UserEntity user = currentUserProvider.require(request);
         return positionTradeService.list(user, positionId);
+    }
+
+    @GetMapping("/{positionId}/daily-pnl")
+    public PositionDailyPnlResponse getPositionDailyPnl(@PathVariable Long positionId,
+                                                        HttpServletRequest request) {
+        UserEntity user = currentUserProvider.require(request);
+        return positionDailyPnlService.getPositionDailyPnl(user, positionId);
+    }
+
+    @GetMapping("/daily-pnl/portfolio")
+    public PortfolioDailyPnlResponse getPortfolioDailyPnl(HttpServletRequest request) {
+        UserEntity user = currentUserProvider.require(request);
+        return positionDailyPnlService.getPortfolioDailyPnl(user);
     }
 
     @DeleteMapping("/{positionId}")

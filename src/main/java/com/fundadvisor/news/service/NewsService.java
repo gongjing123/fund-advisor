@@ -41,6 +41,9 @@ public class NewsService {
     private static final List<String> BEARISH_KEYWORDS = Arrays.asList(
             "下跌", "走弱", "回落", "跳水", "承压", "回撤", "新低", "减持", "看空", "利空", "低于预期", "亏损", "风险", "波动加大", "违约", "衰退"
     );
+    private static final List<String> POLICY_KEYWORDS = Arrays.asList(
+            "政策", "扶持", "支持", "鼓励", "提振", "稳增长", "专项", "试点", "改革", "减税", "补贴", "扩内需", "促进消费", "两会", "国常会", "发改委", "证监会", "央行", "财政部", "国务院", "宽松"
+    );
     private static final long MARKET_NEWS_CACHE_TTL_MS = Duration.ofSeconds(30L).toMillis();
     private static final long POSITION_NEWS_CACHE_TTL_MS = Duration.ofMinutes(3L).toMillis();
     private final PositionMapper positionMapper;
@@ -90,7 +93,7 @@ public class NewsService {
     /**
      * 获取财联社市场新闻（top 20）
      */
-    protected List<NewsItem> getMarketNews() {
+    public List<NewsItem> getMarketNews() {
         CachedNewsItems cached = readCache("market");
         if (cached != null) {
             return copyNewsItems(cached.items);
@@ -148,7 +151,7 @@ public class NewsService {
      */
     private List<NewsItem> getPositionNews(List<PositionEntity> positions) {
         String apiKey = appProperties.getTavilyApiKey();
-        if (apiKey == null || apiKey.trim().isEmpty()) {
+        if (apiKey == null || apiKey.trim().isEmpty() || positions == null || positions.isEmpty()) {
             return new ArrayList<NewsItem>();
         }
 
@@ -190,25 +193,51 @@ public class NewsService {
         return allItems;
     }
 
+    public List<NewsItem> getTopicNews(String name, String code) {
+        String apiKey = appProperties.getTavilyApiKey();
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            return new ArrayList<NewsItem>();
+        }
+        return loadTopicNews(name, code, apiKey, "topic:" + safeTrim(code));
+    }
+
+    public boolean isBullish(NewsItem item) {
+        return item != null && "bullish".equalsIgnoreCase(safeTrim(item.getSentiment()));
+    }
+
+    public boolean isPolicySupportive(NewsItem item) {
+        if (item == null) {
+            return false;
+        }
+        String text = (safeTrim(item.getTitle()) + " " + safeTrim(item.getSummary())).toLowerCase();
+        return scoreKeywords(text, POLICY_KEYWORDS) > 0 && !"bearish".equalsIgnoreCase(safeTrim(item.getSentiment()));
+    }
+
     protected List<NewsItem> loadPositionNewsForPosition(PositionEntity position, String apiKey) {
-        String cacheKey = "position:" + (position == null || position.getCode() == null ? "" : position.getCode().trim());
+        if (position == null) {
+            return new ArrayList<NewsItem>();
+        }
+        return loadTopicNews(position.getName(), position.getCode(), apiKey, "position:" + safeTrim(position.getCode()));
+    }
+
+    private List<NewsItem> loadTopicNews(String name, String code, String apiKey, String cacheKey) {
         CachedNewsItems cached = readCache(cacheKey);
         if (cached != null) {
             return copyNewsItems(cached.items);
         }
         List<NewsItem> items = new ArrayList<NewsItem>();
-        if (position == null) {
+        String safeName = safeTrim(name);
+        String safeCode = safeTrim(code);
+        if ((safeName.isEmpty() && safeCode.isEmpty()) || apiKey == null || apiKey.trim().isEmpty()) {
             cacheNewsItems(cacheKey, items, POSITION_NEWS_CACHE_TTL_MS);
             return items;
         }
         try {
-            String query = position.getName() + " " + position.getCode() + " ETF fund latest market news";
-
             Map<String, Object> requestBody = new LinkedHashMap<String, Object>();
-            requestBody.put("query", query);
+            requestBody.put("query", buildTopicNewsQuery(safeName, safeCode));
             requestBody.put("search_depth", "basic");
             requestBody.put("topic", "news");
-            requestBody.put("max_results", 2);
+            requestBody.put("max_results", 3);
 
             String responseBody = webClient.post()
                     .uri("https://api.tavily.com/search")
@@ -224,7 +253,9 @@ public class NewsService {
                 if (results.isArray()) {
                     for (JsonNode result : results) {
                         String title = result.path("title").asText("");
-                        if (title.isEmpty()) continue;
+                        if (title.isEmpty()) {
+                            continue;
+                        }
 
                         NewsItem item = new NewsItem();
                         item.setTitle(title);
@@ -232,13 +263,13 @@ public class NewsService {
                         item.setUrl(result.path("url").asText(""));
                         item.setSource("Tavily");
                         item.setSentiment(classifySentiment(item.getTitle(), item.getSummary()));
-                        item.setRelatedCodes(Collections.singletonList(position.getCode()));
+                        item.setRelatedCodes(safeCode.isEmpty() ? new ArrayList<String>() : Collections.singletonList(safeCode));
                         items.add(item);
                     }
                 }
             }
         } catch (Exception e) {
-            log.warn("Failed to get position news for code={}", position.getCode(), e);
+            log.warn("Failed to get topic news for code={}, name={}", safeCode, safeName, e);
         }
         cacheNewsItems(cacheKey, items, POSITION_NEWS_CACHE_TTL_MS);
         return copyNewsItems(items);
@@ -312,5 +343,27 @@ public class NewsService {
             }
         }
         return score;
+    }
+
+    private String buildTopicNewsQuery(String name, String code) {
+        StringBuilder sb = new StringBuilder();
+        if (!name.isEmpty()) {
+            sb.append(name);
+        }
+        if (!code.isEmpty()) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(code);
+        }
+        if (sb.length() > 0) {
+            sb.append(' ');
+        }
+        sb.append("fund latest market news policy industry");
+        return sb.toString();
+    }
+
+    private String safeTrim(String value) {
+        return value == null ? "" : value.trim();
     }
 }

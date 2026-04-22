@@ -2,6 +2,7 @@ package com.fundadvisor.market.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fundadvisor.market.dto.DailyValuePoint;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -54,6 +55,45 @@ public class UsMarketService {
             log.warn("Failed to resolve US ETF name for code={}", code, e);
             return null;
         }
+    }
+
+    public List<DailyValuePoint> getUsEtfDailyValueSeries(String code) {
+        String upperCode = code == null ? "" : code.trim().toUpperCase();
+        List<DailyValuePoint> values = new ArrayList<DailyValuePoint>();
+        if (upperCode.isEmpty()) {
+            return values;
+        }
+        try {
+            String url = "https://query1.finance.yahoo.com/v8/finance/chart/" + upperCode
+                    + "?range=1y&interval=1d";
+            String body = webClient.get().uri(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .retrieve().bodyToMono(String.class)
+                    .block(Duration.ofSeconds(10));
+            if (body == null) {
+                return values;
+            }
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode result = root.path("chart").path("result").path(0);
+            JsonNode closePrices = result.path("indicators").path("quote").path(0).path("close");
+            JsonNode timestamps = result.path("timestamp");
+            if (!closePrices.isArray() || !timestamps.isArray()) {
+                return values;
+            }
+            int size = Math.min(closePrices.size(), timestamps.size());
+            for (int i = 0; i < size; i++) {
+                JsonNode priceNode = closePrices.get(i);
+                JsonNode tsNode = timestamps.get(i);
+                if (priceNode == null || priceNode.isNull() || tsNode == null || !tsNode.isNumber()) {
+                    continue;
+                }
+                LocalDate date = Instant.ofEpochSecond(tsNode.asLong()).atZone(NEW_YORK_ZONE).toLocalDate();
+                values.add(new DailyValuePoint(date, priceNode.asDouble()));
+            }
+        } catch (Exception e) {
+            log.warn("Failed to get US ETF daily series for code={}", code, e);
+        }
+        return values;
     }
 
     /**

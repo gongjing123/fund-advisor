@@ -258,6 +258,7 @@ public class AdviceService {
         sb.append("2. 再判断现有持仓该继续持有、观察、减仓还是暂不操作\n");
         sb.append("3. 如果候选池里存在近期走势更强、且有新闻催化或市场共振的标的，可以主动给出新增仓位建议\n");
         sb.append("4. 建议必须具体、可解释、可落地，避免空泛结论\n\n");
+
         sb.append("硬性要求：\n");
         sb.append("1. 只输出 JSON，不要输出 markdown、解释、前后缀文本\n");
         sb.append("2. JSON 顶层必须包含 holding_advice, new_position_advice, priority_actions, portfolio_diagnosis, watch_items, decision_basis, data_quality_notes, overall_market_view, risk_warning\n");
@@ -266,10 +267,15 @@ public class AdviceService {
         sb.append("5. priority_actions, portfolio_diagnosis, watch_items, decision_basis, data_quality_notes 都必须是字符串数组，每项一句话即可\n");
         sb.append("6. evidence 和 fit_tags 都必须是短字符串数组，建议 1-4 条\n");
         sb.append("7. 如果暂无合适新增标的，new_position_advice 返回空数组\n");
-        sb.append("8. action 只能从 继续持有、继续观察、控制仓位、逢高减仓、暂不操作 中选择最合适的一项\n");
+        sb.append("8. action 只能从 继续持有、继续观察、控制仓位、逢高减仓、清仓、暂不操作 中选择最合适的一项；仅在走势和持仓表现明显恶化、且不再具备修复优势时才建议使用清仓动作\n");
         sb.append("9. overall_market_view 和 risk_warning 必须简洁具体，禁止空话；若 data_quality 显示 fallback 或缺失数据，可以保留短线视角，但必须明确说明信号不完整\n");
         sb.append("10. 对于 market=CN 的 new_position_advice，只能推荐普通用户无需证券开户、可在支付宝等场外渠道直接购买的公募基金；asset_type 必须为 cn_fund\n");
-        sb.append("11. 严禁推荐中国 ETF、LOF、场内基金或任何需要证券账户才能买入的中国标的；如果中国候选里没有合适标的，宁可返回空数组，也不要凑数输出不合规建议\n\n");
+        sb.append("11. 严禁推荐中国 ETF、LOF、场内基金或任何需要证券账户才能买入的中国标的；如果中国候选里没有合适标的，宁可返回空数组，也不要凑数输出不合规建议\n");
+        sb.append("12. holding_advice 必须覆盖 inputSnapshot.snapshots 中的每一个持仓：对于 snapshots 数组里的每个标的（可按 position_id 或 code+name 识别），都要在 holding_advice 中生成且仅生成一条对应记录，禁止为输入中不存在的标的生成建议。\n");
+        sb.append("13. new_position_advice 中的每一项必须来自 candidates 数组（按 code 匹配），禁止发明输入中不存在的代码或名称；对于 market=CN 的新增标的，仍必须满足前述 cn_fund 和场外可买的要求。\n");
+        sb.append("14. day_change_pct、return_1w、return_1m、return_3m、position_return_pct、position_amount、score 等所有数值字段必须使用 JSON 数字类型，不要带百分号或任何文字说明。\n");
+        sb.append("15. 如果无法满足上述任一硬性约束（例如数据严重缺失导致无法给出合理动作），宁可给出更保守的动作并在 data_quality_notes 中明确说明原因，也不要勉强生成看似确定但依据不足的结论。\n\n");
+
         sb.append("决策原则：\n");
         sb.append("- 优先参考 day_change_pct、return_1w、return_1m、return_3m、holding_highlights、holding_watchlist、market_summary、news_summary、news_by_code、market_leader_gainers 中的短线信号\n");
         sb.append("- 新增仓位建议应优先选择近期走势更强、新闻情绪更正面、且与市场热点或当日强势方向一致的候选\n");
@@ -278,7 +284,11 @@ public class AdviceService {
         sb.append("- 如果当前组合已经明显偏某一主题，只有在该方向仍有显著趋势强化或新闻催化时，才允许继续建议同方向标的\n");
         sb.append("- 对中国新增建议，优先从候选池中选择可直接场外申购的公募基金，不要把场内交易品种当作可执行方案\n");
         sb.append("- 对 new_position_advice 的 rationale / evidence，要尽量写出最近涨跌、阶段收益、新闻催化、市场情绪或热点映射，不要只写泛泛的资产配置逻辑\n");
-        sb.append("- decision_basis 要聚焦本次建议最关键的短线依据；data_quality_notes 要明确说明 fallback、缺失数据、新闻覆盖和快照时间\n\n");
+        sb.append("- decision_basis 要聚焦本次建议最关键的短线依据；data_quality_notes 要明确说明 fallback、缺失数据、新闻覆盖和快照时间\n");
+        sb.append("- 对单个持仓的 action，默认的选择逻辑建议为：长期和中短期收益均明显走坏且回撤较深时，更偏向“控制仓位”或“清仓”；短期和近1月走势偏强且回撤不深时，更偏向“继续持有”；已有较大浮盈且出现明显回撤时，更偏向“逢高减仓”；数据与走势都较为中性时，以“继续观察”或“暂不操作”为默认。\n");
+        sb.append("- 对每个持仓的 rationale，建议同时说明：当前动作的主要依据，以及为什么暂时不选择更激进或更保守的动作（例如暂不清仓、不建议加仓或补仓的原因）。\n");
+        sb.append("- 如果 data_quality 显示多数持仓缺少关键价格或收益率数据，则对单个持仓应更偏保守，优先使用“继续观察”或“暂不操作”，并在 data_quality_notes 中明确说明“因为数据不完整，本次建议仅作方向性参考”。\n\n");
+
         sb.append("以下是结构化输入：\n");
         sb.append(writeJson(inputSnapshot));
         sb.append("\n\n请直接输出 JSON。\n");
@@ -954,9 +964,6 @@ public class AdviceService {
         if (llmResult.getNewPositionAdvice() == null || llmResult.getNewPositionAdvice().isEmpty()) {
             llmResult.setNewPositionAdvice(ruleResult.getNewPositionAdvice());
         }
-        if (llmResult.getHoldingAdvice() != null && llmResult.getHoldingAdvice().size() > 6) {
-            llmResult.setHoldingAdvice(new ArrayList<HoldingAdviceItem>(llmResult.getHoldingAdvice().subList(0, 6)));
-        }
         if (llmResult.getNewPositionAdvice() != null && llmResult.getNewPositionAdvice().size() > 3) {
             llmResult.setNewPositionAdvice(new ArrayList<NewPositionAdviceItem>(llmResult.getNewPositionAdvice().subList(0, 3)));
         }
@@ -983,6 +990,7 @@ public class AdviceService {
         }
         fillHoldingAdviceDefaults(llmResult.getHoldingAdvice(), ruleResult.getHoldingAdvice());
         fillCandidateAdviceDefaults(llmResult.getNewPositionAdvice(), ruleResult.getNewPositionAdvice());
+        ensureHoldingAdviceCoverage(llmResult, ruleResult);
         return filterCnNewPositionAdvice(llmResult, candidates);
     }
 
@@ -1071,6 +1079,38 @@ public class AdviceService {
             }
             if ((item.getEvidence() == null || item.getEvidence().isEmpty()) && fallback != null) {
                 item.setEvidence(fallback.getEvidence());
+            }
+        }
+    }
+
+    private void ensureHoldingAdviceCoverage(DailyAdviceResult llmResult, DailyAdviceResult ruleResult) {
+        if (llmResult == null || ruleResult == null) {
+            return;
+        }
+        List<HoldingAdviceItem> llmItems = llmResult.getHoldingAdvice();
+        List<HoldingAdviceItem> ruleItems = ruleResult.getHoldingAdvice();
+        if (ruleItems == null || ruleItems.isEmpty()) {
+            return;
+        }
+        if (llmItems == null || llmItems.isEmpty()) {
+            llmResult.setHoldingAdvice(ruleItems);
+            return;
+        }
+        Set<String> existingKeys = new LinkedHashSet<String>();
+        for (HoldingAdviceItem item : llmItems) {
+            if (item == null) {
+                continue;
+            }
+            String key = normalizeValue(item.getCode(), "") + "|" + normalizeValue(item.getName(), "");
+            existingKeys.add(key);
+        }
+        for (HoldingAdviceItem item : ruleItems) {
+            if (item == null) {
+                continue;
+            }
+            String key = normalizeValue(item.getCode(), "") + "|" + normalizeValue(item.getName(), "");
+            if (!existingKeys.contains(key)) {
+                llmItems.add(item);
             }
         }
     }

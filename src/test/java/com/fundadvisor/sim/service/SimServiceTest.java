@@ -43,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -75,6 +76,12 @@ class SimServiceTest {
     @BeforeEach
     void setUp() {
         lenient().when(transactionTemplate.execute(any())).thenAnswer(invocation -> invocation.getArgument(0, org.springframework.transaction.support.TransactionCallback.class).doInTransaction(null));
+
+        Map<String, Object> defaultLlm = new LinkedHashMap<String, Object>();
+        defaultLlm.put("actions", Collections.<Map<String, Object>>emptyList());
+        lenient().when(llmService.generateJson(org.mockito.ArgumentMatchers.anyString(), any(LlmService.LlmStreamListener.class)))
+                .thenReturn(defaultLlm);
+
         service = new SimService(
                 positionMapper,
                 simAccountMapper,
@@ -302,6 +309,34 @@ class SimServiceTest {
         verify(simRunMapper, never()).insert(any(SimRunEntity.class));
         verify(simTradeMapper, never()).insert(any(SimTradeEntity.class));
         verify(simAccountMapper, never()).updateById(any(SimAccountEntity.class));
+    }
+
+    @Test
+    void startRunShouldFallbackToRulesWhenLlmFails() {
+        UserEntity user = user(1L);
+        SimAccountEntity account = account(10L, 1L, 1200d);
+        SimPositionEntity position = simPosition("000001", 100d, 10d, 1000d);
+        SnapshotItem snapshot = snapshot("000001", "Test Fund", "cn_fund", "CN", "CNY", 10d);
+        snapshot.setPositionAmount(1000d);
+        snapshot.setDayChangePct(-2d);
+
+        when(simAccountMapper.selectOne(any())).thenReturn(account);
+        when(simPositionMapper.selectList(any())).thenReturn(Collections.singletonList(position));
+        when(marketSnapshotService.buildSnapshotForPosition(any(PositionEntity.class))).thenReturn(snapshot);
+        when(newsService.buildNewsResponse(any())).thenReturn(null);
+
+        when(llmService.generateJson(org.mockito.ArgumentMatchers.anyString(), any(LlmService.LlmStreamListener.class)))
+                .thenThrow(new RuntimeException("LLM error"));
+
+        SimRunPreviewResponse preview = service.startRun(user);
+
+        assertThat(preview.getStatus()).isEqualTo("preview_ready");
+        assertThat(preview.getResult()).isNotNull();
+        assertThat(preview.getResult().getActions()).isNotEmpty();
+        assertThat(preview.getResult().getProvider()).isEqualTo("rules");
+        assertThat(preview.getResult().getProviderDetail()).contains("模型调用失败");
+
+        verify(llmService).generateJson(org.mockito.ArgumentMatchers.anyString(), any(LlmService.LlmStreamListener.class));
     }
 
     @Test

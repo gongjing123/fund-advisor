@@ -108,7 +108,7 @@ class NewsServiceTest {
         }
 
         @Override
-        protected List<com.fundadvisor.news.dto.NewsItem> getMarketNews() {
+        public List<com.fundadvisor.news.dto.NewsItem> getMarketNews() {
             return new java.util.ArrayList<com.fundadvisor.news.dto.NewsItem>();
         }
     }

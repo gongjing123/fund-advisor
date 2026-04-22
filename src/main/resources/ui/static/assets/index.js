@@ -8,6 +8,9 @@
     dailyLeaders: { gainers: [], losers: [], updated_at: null },
     dailyLeadersLoaded: false,
     fundLeadersModalOpen: false,
+    bottomCandidates: { items: [], updated_at: null, ai_enabled: false, rules_only: true, message: '' },
+    bottomCandidatesLoaded: false,
+    bottomCandidatesModalOpen: false,
     news: { market_news: [], position_news: [] },
     latestAdvice: null,
     adviceHistory: [],
@@ -21,15 +24,25 @@
     positionActionTrades: [],
     positionSortKey: 'day_change_pct',
     positionSortOrder: 'desc',
+    trendModalMode: null,
     trendModalPositionId: null,
     trendModalTab: 'intraday',
     trendHistoryRange: '1y',
     trendHistoryPage: 1,
     trendHistoryPageSize: 20,
+    dailyPnlRange: '1y',
+    dailyPnlPage: 1,
+    dailyPnlPageSize: 20,
     trendByCode: {},
     trendLoadingByCode: {},
     trendErrorByCode: {},
     trendFetchedAtByCode: {},
+    positionDailyPnlById: {},
+    positionDailyPnlLoadingById: {},
+    positionDailyPnlErrorById: {},
+    portfolioDailyPnl: null,
+    portfolioDailyPnlLoading: false,
+    portfolioDailyPnlError: '',
     trendRefreshTimer: null,
     panelErrors: {
       snapshots: '',
@@ -37,7 +50,8 @@
       news: '',
       latestAdvice: '',
       history: '',
-      sim: ''
+      sim: '',
+      bottomCandidates: ''
     },
     dashboardRefreshTimer: null,
     dashboardRefreshInFlight: false
@@ -1297,15 +1311,15 @@
     var subtitle = $('trend-modal-subtitle');
     if (!modal || !body || !subtitle) return;
 
-    if (!state.trendModalPositionId) {
+    if (!state.trendModalPositionId && state.trendModalMode !== 'portfolio') {
       modal.hidden = true;
       body.innerHTML = '';
       subtitle.textContent = '';
       return;
     }
 
-    var position = getTrendModalPosition();
-    if (!position) {
+    var position = state.trendModalMode === 'portfolio' ? null : getTrendModalPosition();
+    if (state.trendModalMode !== 'portfolio' && !position) {
       modal.hidden = true;
       body.innerHTML = '';
       subtitle.textContent = '';
@@ -1313,27 +1327,32 @@
     }
 
     modal.hidden = false;
-    subtitle.textContent = (position.name || position.code || '') + ' / ' + assetTypeLabel(position.asset_type);
+    if (state.trendModalMode === 'portfolio') {
+      subtitle.textContent = '组合收益明细';
+    } else {
+      state.trendModalMode = 'position';
+      subtitle.textContent = (position.name || position.code || '') + ' / ' + assetTypeLabel(position.asset_type);
+    }
 
-    var code = position.code || '';
-    var trend = state.trendByCode[code];
-    var loading = !!state.trendLoadingByCode[code];
-    var error = state.trendErrorByCode[code] || '';
+    var code = position ? (position.code || '') : '';
+    var trend = position ? state.trendByCode[code] : null;
+    var loading = position ? !!state.trendLoadingByCode[code] : false;
+    var error = position ? (state.trendErrorByCode[code] || '') : '';
     var summary = getDashboardSummary();
-    var snapshot = summary.snapshotMap[String(position.id)] || null;
+    var snapshot = position ? (summary.snapshotMap[String(position.id)] || null) : null;
     var cnFunds = state.positions.filter(function (item) { return item.asset_type === 'cn_fund'; });
-    var currentIndex = cnFunds.findIndex(function (item) { return String(item.id) === String(position.id); });
-    var canPrev = currentIndex > 0;
-    var canNext = currentIndex >= 0 && currentIndex < cnFunds.length - 1;
-    var amount = getLiveAmount(position, snapshot);
-    var pnl = getPositionPnl(position, snapshot);
-    var returnPct = getPositionReturnPct(position, snapshot);
+    var currentIndex = position ? cnFunds.findIndex(function (item) { return String(item.id) === String(position.id); }) : -1;
+    var canPrev = position && currentIndex > 0;
+    var canNext = position && currentIndex >= 0 && currentIndex < cnFunds.length - 1;
+    var amount = position ? getLiveAmount(position, snapshot) : null;
+    var pnl = position ? getPositionPnl(position, snapshot) : null;
+    var returnPct = position ? getPositionReturnPct(position, snapshot) : null;
     var intradayPoints = Array.isArray(trend && trend.intraday_points) ? trend.intraday_points : [];
     var intradayAvailable = !!(trend && (trend.intraday_available || trend.intradayAvailable));
     var historyPoints = filterTrendPointsByRange(trend && trend.history_points, state.trendHistoryRange);
     var historyTableRows = buildTrendHistoryTableRows(historyPoints);
     var pagedHistory = paginateTrendHistoryRows(historyTableRows, state.trendHistoryPage, state.trendHistoryPageSize);
-    var trendUpdatedAt = state.trendFetchedAtByCode[code] ? new Date(state.trendFetchedAtByCode[code]).toLocaleString('zh-CN') : '';
+    var trendUpdatedAt = position && state.trendFetchedAtByCode[code] ? new Date(state.trendFetchedAtByCode[code]).toLocaleString('zh-CN') : '';
     var marketStatus = getTrendField(trend, 'market_status', 'marketStatus') || 'closed';
     var marketStatusLabel = getTrendMarketStatusLabel(marketStatus);
     var estimateTime = getTrendField(trend, 'estimate_time', 'estimateTime');
@@ -1347,123 +1366,313 @@
     var intradayAxisMeta = buildIntradayAxisMeta(trend, intradayPoints);
     var latestPointTime = latestIntradayPoint ? formatTrendTooltipDate(latestIntradayPoint, 'intraday') : '-';
     state.trendHistoryPage = pagedHistory.page;
-    var snapshotValueReferenceText = getSnapshotValueReferenceText(snapshot);
-    var snapshotSourceMetaText = getSnapshotSourceMetaText(snapshot);
-    var snapshotDataDisclaimer = getSnapshotDataDisclaimer(snapshot);
+    var snapshotValueReferenceText = snapshot ? getSnapshotValueReferenceText(snapshot) : '';
+    var snapshotSourceMetaText = snapshot ? getSnapshotSourceMetaText(snapshot) : '';
+    var snapshotDataDisclaimer = snapshot ? getSnapshotDataDisclaimer(snapshot) : '';
 
     var content = '' +
       '<div class="trend-modal-toolbar">' +
       '<div class="actions-row compact">' +
-      '<button class="btn btn-secondary btn-sm" type="button" data-trend-nav="prev"' + (canPrev ? '' : ' disabled') + '>上一个基金</button>' +
+      (state.trendModalMode === 'portfolio' ? '' : ('<button class="btn btn-secondary btn-sm" type="button" data-trend-nav="prev"' + (canPrev ? '' : ' disabled') + '>上一个基金</button>' +
       '<button class="btn btn-secondary btn-sm" type="button" data-trend-nav="next"' + (canNext ? '' : ' disabled') + '>下一个基金</button>' +
-      '<button class="btn btn-secondary btn-sm" type="button" data-trend-refresh="1">刷新走势</button>' +
+      '<button class="btn btn-secondary btn-sm" type="button" data-trend-refresh="1">刷新走势</button>')) +
       '</div>' +
-      '<div class="muted trend-toolbar-meta">' + esc((currentIndex + 1) + ' / ' + cnFunds.length) + (trendUpdatedAt ? (' / 更新于 ' + trendUpdatedAt) : '') + '</div>' +
+      '<div class="muted trend-toolbar-meta">' + (state.trendModalMode === 'portfolio' ? '' : (esc((currentIndex + 1) + ' / ' + cnFunds.length) + (trendUpdatedAt ? (' / 更新于 ' + trendUpdatedAt) : ''))) + '</div>' +
       '</div>' +
-      '<div class="trend-modal-info">' +
-      '<div class="trend-info-grid">' +
-      '<div class="trend-info-card"><div class="muted">基金代码</div><div class="strong">' + esc(code || '-') + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">基金名称</div><div class="strong">' + esc((trend && trend.name) || position.name || code || '-') + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">盘中涨跌参考</div><div class="strong ' + esc(colorClassForNumber(estimateChangePct)) + '">' + esc(fmtSignedPct(estimateChangePct)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">盘中估值时间</div><div class="strong">' + esc(estimateTime || '-') + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">持仓成本</div><div class="strong">' + esc(fmtNum(position.avg_cost, 4)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">持仓份额</div><div class="strong">' + esc(fmtNum(position.units, 2)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">当前持仓市值</div><div class="strong">' + esc(fmtNum(amount, 2)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">记录投入金额</div><div class="strong">' + esc(fmtNum(position.recorded_amount == null ? position.amount : position.recorded_amount, 2)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">' + esc(getSnapshotDisplayValueLabel(snapshot)) + '</div><div class="strong">' + esc(fmtNum(snapshot && snapshot.latest_price_or_nav, 4)) + '</div><div class="muted">' + esc(snapshotValueReferenceText || '-') + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">最新净值</div><div class="strong">' + esc(fmtNum(getSnapshotLastNavValue(snapshot), 4)) + '</div><div class="muted">' + esc(getSnapshotLastNavMetaText(snapshot)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">总浮盈亏</div><div class="strong ' + esc(colorClassForNumber(pnl)) + '">' + esc(fmtSignedNum(pnl, 2)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">持仓收益率</div><div class="strong ' + esc(colorClassForNumber(returnPct)) + '">' + esc(fmtSignedPct(returnPct)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">当日收益参考</div><div class="strong ' + esc(colorClassForNumber(snapshot && snapshot.day_profit)) + '">' + esc(fmtSignedNum(snapshot && snapshot.day_profit, 2)) + '</div><div class="muted">' + esc(getSnapshotProfitMetaText(snapshot)) + '</div></div>' +
-      '<div class="trend-info-card"><div class="muted">数据来源</div><div class="strong">' + esc(getSnapshotDataSourceLabel(snapshot)) + '</div><div class="muted">' + esc(snapshotSourceMetaText || '-') + '</div></div>' +
-      '</div>' +
-      (snapshot ? '<div class="muted modal-section-note">' + renderSnapshotSemanticPills(snapshot) + (snapshotDataDisclaimer ? '<span class="trend-disclaimer-text">' + esc(snapshotDataDisclaimer) + '</span>' : '') + '</div>' : '') +
-      '</div>' +
-      '<div class="trend-tabs">' +
-      '<button class="tab-btn' + (state.trendModalTab === 'intraday' ? ' is-active' : '') + '" type="button" data-trend-tab="intraday">当日估值走势</button>' +
-      '<button class="tab-btn' + (state.trendModalTab === 'history' ? ' is-active' : '') + '" type="button" data-trend-tab="history">历史净值和涨幅</button>' +
+      '<div class="trend-modal-info">';
+
+    if (state.trendModalMode === 'portfolio') {
+      var dashboardSummary = getDashboardSummary();
+      content += '<div class="trend-info-grid">' +
+        '<div class="trend-info-card"><div class="muted">组合持仓市值</div><div class="strong">' + esc(fmtNum(dashboardSummary.totalAmount, 2)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">记录投入金额</div><div class="strong">' + esc(fmtNum(dashboardSummary.totalRecordedAmount, 2)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">总浮盈亏</div><div class="strong ' + esc(colorClassForNumber(dashboardSummary.totalPnl)) + '">' + esc(fmtSignedNum(dashboardSummary.totalPnl, 2)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">当日收益参考</div><div class="strong ' + esc(colorClassForNumber(dashboardSummary.totalDayProfit)) + '">' + esc(fmtSignedNum(dashboardSummary.totalDayProfit, 2)) + '</div></div>' +
+        '</div>' +
+        '<div class="muted modal-section-note">组合收益明细按当前所有持仓可精确重建的交集区间汇总，历史每日收益均以当日官方净值 / 收盘价为准，不包含盘中预估波动。</div>' +
+        '</div>';
+    } else {
+      content += '<div class="trend-info-grid">' +
+        '<div class="trend-info-card"><div class="muted">基金代码</div><div class="strong">' + esc(code || '-') + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">基金名称</div><div class="strong">' + esc((trend && trend.name) || position.name || code || '-') + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">盘中涨跌参考</div><div class="strong ' + esc(colorClassForNumber(estimateChangePct)) + '">' + esc(fmtSignedPct(estimateChangePct)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">盘中估值时间</div><div class="strong">' + esc(estimateTime || '-') + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">持仓成本</div><div class="strong">' + esc(fmtNum(position.avg_cost, 4)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">持仓份额</div><div class="strong">' + esc(fmtNum(position.units, 2)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">当前持仓市值</div><div class="strong">' + esc(fmtNum(amount, 2)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">记录投入金额</div><div class="strong">' + esc(fmtNum(position.recorded_amount == null ? position.amount : position.recorded_amount, 2)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">' + esc(getSnapshotDisplayValueLabel(snapshot)) + '</div><div class="strong">' + esc(fmtNum(snapshot && snapshot.latest_price_or_nav, 4)) + '</div><div class="muted">' + esc(snapshotValueReferenceText || '-') + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">最新净值</div><div class="strong">' + esc(fmtNum(getSnapshotLastNavValue(snapshot), 4)) + '</div><div class="muted">' + esc(getSnapshotLastNavMetaText(snapshot)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">总浮盈亏</div><div class="strong ' + esc(colorClassForNumber(pnl)) + '">' + esc(fmtSignedNum(pnl, 2)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">持仓收益率</div><div class="strong ' + esc(colorClassForNumber(returnPct)) + '">' + esc(fmtSignedPct(returnPct)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">当日收益参考</div><div class="strong ' + esc(colorClassForNumber(snapshot && snapshot.day_profit)) + '">' + esc(fmtSignedNum(snapshot && snapshot.day_profit, 2)) + '</div><div class="muted">' + esc(getSnapshotProfitMetaText(snapshot)) + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">数据来源</div><div class="strong">' + esc(getSnapshotDataSourceLabel(snapshot)) + '</div><div class="muted">' + esc(snapshotSourceMetaText || '-') + '</div></div>' +
+        '</div>' +
+        (snapshot ? '<div class="muted modal-section-note">' + renderSnapshotSemanticPills(snapshot) + (snapshotDataDisclaimer ? '<span class="trend-disclaimer-text">' + esc(snapshotDataDisclaimer) + '</span>' : '') + '</div>' : '') +
+        '</div>';
+    }
+
+    content += '<div class="trend-tabs">' +
+      (state.trendModalMode === 'portfolio' ? '' : ('<button class="tab-btn' + (state.trendModalTab === 'intraday' ? ' is-active' : '') + '" type="button" data-trend-tab="intraday">当日估值走势</button>' +
+      '<button class="tab-btn' + (state.trendModalTab === 'history' ? ' is-active' : '') + '" type="button" data-trend-tab="history">历史净值和涨幅</button>')) +
+      '<button class="tab-btn' + (state.trendModalTab === 'daily_pnl' ? ' is-active' : '') + '" type="button" data-trend-tab="daily_pnl">收益明细</button>' +
       '</div>' +
       '<div class="trend-tab-panel">';
 
-    if (loading && !trend) {
-      content += '<div class="muted">估值走势加载中...</div>';
-    } else if (!trend || (!Array.isArray(trend.intraday_points) && !Array.isArray(trend.history_points))) {
-      content += '<div class="muted">暂无走势数据。</div>';
-    } else if (state.trendModalTab === 'intraday') {
-      content += '<div class="trend-panel-head">' +
-        '<div>' +
-        '<div class="strong">当日估值走势</div>' +
-        '<div class="muted">' + esc(getIntradayNoteText(marketStatus)) + '</div>' +
-        '</div>' +
-        '<div class="trend-panel-meta">' +
-        '<span class="pill trend-status-pill ' + esc(getTrendMarketStatusClass(marketStatus)) + '">' + esc(marketStatusLabel) + '</span>' +
-        '<span class="pill">交易日 ' + esc(tradeDate || '-') + '</span>' +
-        '<span class="pill">采样点 ' + esc(intradaySampleCount == null || intradaySampleCount === '' ? String(intradayPoints.length) : String(intradaySampleCount)) + '</span>' +
-        '</div>' +
-        '</div>';
-      if (error) {
-        content += '<div class="muted modal-section-note">刷新失败，当前展示上次成功加载的数据。</div>';
-      }
-      content += '<div class="trend-latest-summary">' +
-        '<div class="trend-latest-card"><div class="muted">最新估值</div><div class="strong">' + esc(fmtTrendValue(estimateNav != null && estimateNav !== '' ? estimateNav : latestIntradayPoint && latestIntradayPoint.value)) + '</div></div>' +
-        '<div class="trend-latest-card"><div class="muted">最新时间</div><div class="strong">' + esc(estimateTime || latestPointTime) + '</div></div>' +
-        '<div class="trend-latest-card"><div class="muted">最新涨跌幅</div><div class="strong ' + esc(colorClassForNumber(estimateChangePct)) + '">' + esc(fmtSignedPct(estimateChangePct)) + '</div></div>' +
-        '<div class="trend-latest-card"><div class="muted">最新净值</div><div class="strong">' + esc(fmtTrendValue(lastNav)) + '</div><div class="muted">' + esc(lastNavDate ? ('净值日期 ' + fmtDate(lastNavDate)) : '暂无净值日期') + '</div><div class="muted">上一交易日收盘口径</div></div>' +
-        '</div>';
-      if (!intradayAvailable || !intradayPoints.length) {
-        content += '<div class="muted modal-section-note">' + esc(getEmptyIntradayText(marketStatus)) + '</div>';
+    if (state.trendModalTab === 'intraday') {
+      if (loading && !trend) {
+        content += '<div class="muted">估值走势加载中...</div>';
+      } else if (!trend || (!Array.isArray(trend.intraday_points) && !Array.isArray(trend.history_points))) {
+        content += '<div class="muted">暂无走势数据。</div>';
       } else {
-        content += renderTrendChart(intradayPoints, { mode: 'intraday', axisMeta: intradayAxisMeta, baselineValue: getIntradayTrendBaselineValue(trend, intradayPoints) }) +
-          '<div class="trend-legend muted"><span class="trend-legend-dot"></span> 今日估值采样 <span class="trend-legend-dot trend-legend-dot-estimated"></span> 最新估值点 <span style="display:inline-block;width:28px;height:3px;background:#ef4444;border-radius:2px;vertical-align:middle;"></span> 涨 <span style="display:inline-block;width:28px;height:3px;background:#22c55e;border-radius:2px;vertical-align:middle;"></span> 跌</div>';
+        content += '<div class="trend-panel-head">' +
+          '<div>' +
+          '<div class="strong">当日估值走势</div>' +
+          '<div class="muted">' + esc(getIntradayNoteText(marketStatus)) + '</div>' +
+          '</div>' +
+          '<div class="trend-panel-meta">' +
+          '<span class="pill trend-status-pill ' + esc(getTrendMarketStatusClass(marketStatus)) + '">' + esc(marketStatusLabel) + '</span>' +
+          '<span class="pill">交易日 ' + esc(tradeDate || '-') + '</span>' +
+          '<span class="pill">采样点 ' + esc(intradaySampleCount == null || intradaySampleCount === '' ? String(intradayPoints.length) : String(intradaySampleCount)) + '</span>' +
+          '</div>' +
+          '</div>';
+        if (error) {
+          content += '<div class="muted modal-section-note">刷新失败，当前展示上次成功加载的数据。</div>';
+        }
+        content += '<div class="trend-latest-summary">' +
+          '<div class="trend-latest-card"><div class="muted">最新估值</div><div class="strong">' + esc(fmtTrendValue(estimateNav != null && estimateNav !== '' ? estimateNav : latestIntradayPoint && latestIntradayPoint.value)) + '</div></div>' +
+          '<div class="trend-latest-card"><div class="muted">最新时间</div><div class="strong">' + esc(estimateTime || latestPointTime) + '</div></div>' +
+          '<div class="trend-latest-card"><div class="muted">最新涨跌幅</div><div class="strong ' + esc(colorClassForNumber(estimateChangePct)) + '">' + esc(fmtSignedPct(estimateChangePct)) + '</div></div>' +
+          '<div class="trend-latest-card"><div class="muted">最新净值</div><div class="strong">' + esc(fmtTrendValue(lastNav)) + '</div><div class="muted">' + esc(lastNavDate ? ('净值日期 ' + fmtDate(lastNavDate)) : '暂无净值日期') + '</div><div class="muted">上一交易日收盘口径</div></div>' +
+          '</div>';
+        if (!intradayAvailable || !intradayPoints.length) {
+          content += '<div class="muted modal-section-note">' + esc(getEmptyIntradayText(marketStatus)) + '</div>';
+        } else {
+          content += renderTrendChart(intradayPoints, { mode: 'intraday', axisMeta: intradayAxisMeta, baselineValue: getIntradayTrendBaselineValue(trend, intradayPoints) }) +
+            '<div class="trend-legend muted"><span class="trend-legend-dot"></span> 今日估值采样 <span class="trend-legend-dot trend-legend-dot-estimated"></span> 最新估值点 <span style="display:inline-block;width:28px;height:3px;background:#ef4444;border-radius:2px;vertical-align:middle;"></span> 涨 <span style="display:inline-block;width:28px;height:3px;background:#22c55e;border-radius:2px;vertical-align:middle;"></span> 跌</div>';
+        }
       }
-    } else {
-      if (error) {
-        content += '<div class="muted modal-section-note">刷新失败，当前展示上次成功加载的数据。</div>';
+    } else if (state.trendModalTab === 'history') {
+      if (!trend || (!Array.isArray(trend.history_points) && !Array.isArray(trend.intraday_points))) {
+        if (error) {
+          content += '<div class="muted modal-section-note">刷新失败，当前展示上次成功加载的数据。</div>';
+        }
+        content += '<div class="muted">暂无走势数据。</div>';
+      } else {
+        if (error) {
+          content += '<div class="muted modal-section-note">刷新失败，当前展示上次成功加载的数据。</div>';
+        }
+        var returnCards = buildTrendReturnCards(historyPoints).map(function (item) {
+          return '<div class="trend-info-card"><div class="muted">' + esc(item.label) + '</div><div class="strong ' + esc(colorClassForNumber(item.value)) + '">' + esc(fmtSignedPct(item.value)) + '</div></div>';
+        }).join('');
+        var rangeButtons = [
+          { key: '1m', label: '近1月' },
+          { key: '3m', label: '近3月' },
+          { key: '6m', label: '近6月' },
+          { key: '1y', label: '近1年' },
+          { key: 'all', label: '全部' }
+        ].map(function (item) {
+          return '<button class="tab-btn' + (state.trendHistoryRange === item.key ? ' is-active' : '') + '" type="button" data-history-range="' + item.key + '">' + esc(item.label) + '</button>';
+        }).join('');
+        var historyRows = pagedHistory.items.map(function (row) {
+          return '<tr>' +
+            '<td>' + esc(row.date) + '</td>' +
+            '<td class="num">' + esc(fmtTrendValue(row.value)) + '</td>' +
+            '<td class="num ' + esc(colorClassForNumber(row.changePct)) + '">' + esc(fmtSignedPct(row.changePct)) + '</td>' +
+            '<td>' + esc(row.estimated ? '今日预估' : '历史净值') + '</td>' +
+            '</tr>';
+        }).join('');
+        var pageSizeOptions = [10, 20, 50, 100].map(function (size) {
+          return '<button class="tab-btn' + (pagedHistory.pageSize === size ? ' is-active' : '') + '" type="button" data-history-page-size="' + size + '">' + esc(size + '条/页') + '</button>';
+        }).join('');
+        var pagerSummary = '第 ' + pagedHistory.page + ' / ' + pagedHistory.totalPages + ' 页，共 ' + pagedHistory.totalItems + ' 条';
+        content += '<div class="trend-tabs range-tabs">' + rangeButtons + '</div>' +
+          '<div class="trend-return-grid">' + returnCards + '</div>' +
+          '<div class="trend-history-toolbar">' +
+          '<div class="muted">历史表格按时间倒序展示；数据较多时可分页查看。</div>' +
+          '<div class="trend-tabs trend-page-size-tabs">' + pageSizeOptions + '</div>' +
+          '</div>' +
+          renderTrendChart(historyPoints, { mode: 'history' }) +
+          '<div class="table-wrap trend-history-table-wrap">' +
+          '<table class="table trend-history-table">' +
+          '<thead><tr><th>日期</th><th class="num">净值</th><th class="num">日涨跌幅</th><th>类型</th></tr></thead>' +
+          '<tbody>' + historyRows + '</tbody>' +
+          '</table>' +
+          '</div>' +
+          '<div class="trend-history-pager">' +
+          '<div class="muted">' + esc(pagerSummary) + '</div>' +
+          '<div class="actions-row compact">' +
+          '<button class="btn btn-secondary btn-sm" type="button" data-history-page="prev"' + (pagedHistory.page > 1 ? '' : ' disabled') + '>上一页</button>' +
+          '<button class="btn btn-secondary btn-sm" type="button" data-history-page="next"' + (pagedHistory.page < pagedHistory.totalPages ? '' : ' disabled') + '>下一页</button>' +
+          '</div>' +
+          '</div>';
       }
-      var returnCards = buildTrendReturnCards(historyPoints).map(function (item) {
-        return '<div class="trend-info-card"><div class="muted">' + esc(item.label) + '</div><div class="strong ' + esc(colorClassForNumber(item.value)) + '">' + esc(fmtSignedPct(item.value)) + '</div></div>';
-      }).join('');
-      var rangeButtons = [
-        { key: '1m', label: '近1月' },
-        { key: '3m', label: '近3月' },
-        { key: '6m', label: '近6月' },
-        { key: '1y', label: '近1年' },
-        { key: 'all', label: '全部' }
-      ].map(function (item) {
-        return '<button class="tab-btn' + (state.trendHistoryRange === item.key ? ' is-active' : '') + '" type="button" data-history-range="' + item.key + '">' + esc(item.label) + '</button>';
-      }).join('');
-      var historyRows = pagedHistory.items.map(function (row) {
-        return '<tr>' +
-          '<td>' + esc(row.date) + '</td>' +
-          '<td class="num">' + esc(fmtTrendValue(row.value)) + '</td>' +
-          '<td class="num ' + esc(colorClassForNumber(row.changePct)) + '">' + esc(fmtSignedPct(row.changePct)) + '</td>' +
-          '<td>' + esc(row.estimated ? '今日预估' : '历史净值') + '</td>' +
-          '</tr>';
-      }).join('');
-      var pageSizeOptions = [10, 20, 50, 100].map(function (size) {
-        return '<button class="tab-btn' + (pagedHistory.pageSize === size ? ' is-active' : '') + '" type="button" data-history-page-size="' + size + '">' + esc(size + '条/页') + '</button>';
-      }).join('');
-      var pagerSummary = '第 ' + pagedHistory.page + ' / ' + pagedHistory.totalPages + ' 页，共 ' + pagedHistory.totalItems + ' 条';
-      content += '<div class="trend-tabs range-tabs">' + rangeButtons + '</div>' +
-        '<div class="trend-return-grid">' + returnCards + '</div>' +
-        '<div class="trend-history-toolbar">' +
-        '<div class="muted">历史表格按时间倒序展示；数据较多时可分页查看。</div>' +
-        '<div class="trend-tabs trend-page-size-tabs">' + pageSizeOptions + '</div>' +
-        '</div>' +
-        renderTrendChart(historyPoints, { mode: 'history' }) +
-        '<div class="table-wrap trend-history-table-wrap">' +
-        '<table class="table trend-history-table">' +
-        '<thead><tr><th>日期</th><th class="num">净值</th><th class="num">日涨跌幅</th><th>类型</th></tr></thead>' +
-        '<tbody>' + historyRows + '</tbody>' +
-        '</table>' +
-        '</div>' +
-        '<div class="trend-history-pager">' +
-        '<div class="muted">' + esc(pagerSummary) + '</div>' +
-        '<div class="actions-row compact">' +
-        '<button class="btn btn-secondary btn-sm" type="button" data-history-page="prev"' + (pagedHistory.page > 1 ? '' : ' disabled') + '>上一页</button>' +
-        '<button class="btn btn-secondary btn-sm" type="button" data-history-page="next"' + (pagedHistory.page < pagedHistory.totalPages ? '' : ' disabled') + '>下一页</button>' +
-        '</div>' +
-        '</div>';
+    } else if (state.trendModalTab === 'daily_pnl') {
+      if (state.trendModalMode === 'portfolio') {
+        var portfolio = state.portfolioDailyPnl;
+        var portfolioLoading = !!state.portfolioDailyPnlLoading;
+        var portfolioError = state.portfolioDailyPnlError || '';
+        if (portfolioLoading && !portfolio) {
+          content += '<div class="muted">组合收益明细加载中...</div>';
+        } else if (portfolioError) {
+          content += '<div class="muted">组合收益明细加载失败：' + esc(portfolioError) + '</div>';
+        } else if (!portfolio || !Array.isArray(portfolio.rows) || !portfolio.rows.length || !portfolio.accurate_from && !portfolio.accurateFrom) {
+          content += '<div class="muted">当前暂未找到可精确重建的组合收益明细区间。</div>';
+          var portfolioEmptyNote = portfolio && (portfolio.range_note || portfolio.rangeNote) ? (portfolio.range_note || portfolio.rangeNote) : '';
+          if (portfolioEmptyNote) {
+            content += '<div class="muted modal-section-note">' + esc(portfolioEmptyNote) + '</div>';
+          }
+        } else {
+          var pAccurateFrom = portfolio.accurate_from || portfolio.accurateFrom;
+          var pAccurateTo = portfolio.accurate_to || portfolio.accurateTo;
+          var pRangeNote = portfolio.range_note || portfolio.rangeNote || '';
+          var pSeriesPoints = Array.isArray(portfolio.series) ? portfolio.series.map(function (point) {
+            return {
+              date: point.date,
+              value: point.value
+            };
+          }) : [];
+          var pAllRows = Array.isArray(portfolio.rows) ? portfolio.rows.slice() : [];
+          var pTotalItems = pAllRows.length;
+          var pPageSize = state.dailyPnlPageSize || 20;
+          var pTotalPages = pTotalItems > 0 ? Math.ceil(pTotalItems / pPageSize) : 1;
+          var pPage = state.dailyPnlPage || 1;
+          if (pPage < 1) pPage = 1;
+          if (pPage > pTotalPages) pPage = pTotalPages;
+          state.dailyPnlPage = pPage;
+          var pStartIndex = (pPage - 1) * pPageSize;
+          var pPageItems = pAllRows.slice(pStartIndex, pStartIndex + pPageSize);
+          var pTableRows = pPageItems.map(function (row) {
+            var date = row.date || '';
+            var dailyPnl = row.daily_pnl != null ? row.daily_pnl : row.dailyPnl;
+            return '<tr>' +
+              '<td>' + esc(fmtDate(date)) + '</td>' +
+              '<td class="num ' + esc(colorClassForNumber(dailyPnl)) + '">' + esc(fmtNum(dailyPnl, 2)) + '</td>' +
+              '</tr>';
+          }).join('');
+          var pPageSizeOptions = [10, 20, 50, 100].map(function (size) {
+            return '<button class="tab-btn' + (pPageSize === size ? ' is-active' : '') + '" type="button" data-daily-pnl-page-size="' + size + '">' + esc(size + '条/页') + '</button>';
+          }).join('');
+          var pPagerSummary = '第 ' + pPage + ' / ' + pTotalPages + ' 页，共 ' + pTotalItems + ' 条';
+          content += '<div class="trend-panel-head">' +
+            '<div>' +
+            '<div class="strong">组合收益明细</div>' +
+            '<div class="muted">仅展示当前所有持仓都可精确重建的日度组合收益区间。</div>' +
+            '</div>' +
+            '<div class="trend-panel-meta">' +
+            '<span class="pill">区间 ' + esc(fmtDate(pAccurateFrom)) + ' ~ ' + esc(fmtDate(pAccurateTo)) + '</span>' +
+            '</div>' +
+            '</div>';
+          if (pRangeNote) {
+            content += '<div class="muted modal-section-note">' + esc(pRangeNote) + '</div>';
+          }
+          content += renderTrendChart(pSeriesPoints, { mode: 'history', baselineValue: 0 }) +
+            '<div class="trend-history-toolbar">' +
+            '<div class="muted">表格按日期倒序展示每日组合盈亏；数据较多时可分页查看。</div>' +
+            '<div class="trend-tabs trend-page-size-tabs">' + pPageSizeOptions + '</div>' +
+            '</div>' +
+            '<div class="table-wrap trend-history-table-wrap">' +
+            '<table class="table trend-history-table">' +
+            '<thead><tr><th>日期</th><th class="num">日收益</th></tr></thead>' +
+            '<tbody>' + pTableRows + '</tbody>' +
+            '</table>' +
+            '</div>' +
+            '<div class="trend-history-pager">' +
+            '<div class="muted">' + esc(pPagerSummary) + '</div>' +
+            '<div class="actions-row compact">' +
+            '<button class="btn btn-secondary btn-sm" type="button" data-daily-pnl-page="prev"' + (pPage > 1 ? '' : ' disabled') + '>上一页</button>' +
+            '<button class="btn btn-secondary btn-sm" type="button" data-daily-pnl-page="next"' + (pPage < pTotalPages ? '' : ' disabled') + '>下一页</button>' +
+            '</div>' +
+            '</div>';
+        }
+      } else {
+        var positionId = state.trendModalPositionId;
+        var key = positionId == null ? '' : String(positionId);
+        var pnl = key ? state.positionDailyPnlById[key] : null;
+        var pnlLoading = key ? !!state.positionDailyPnlLoadingById[key] : false;
+        var pnlError = key ? (state.positionDailyPnlErrorById[key] || '') : '';
+        if (!positionId) {
+          content += '<div class="muted">当前未选中持仓，无法展示收益明细。</div>';
+        } else if (pnlLoading && !pnl) {
+          content += '<div class="muted">收益明细加载中...</div>';
+        } else if (pnlError) {
+          content += '<div class="muted">收益明细加载失败：' + esc(pnlError) + '</div>';
+        } else if (!pnl || !Array.isArray(pnl.rows) || !pnl.rows.length || !pnl.accurate_from && !pnl.accurateFrom) {
+          content += '<div class="muted">当前暂未找到可精确重建的收益明细区间。</div>';
+          var emptyNote = pnl && (pnl.range_note || pnl.rangeNote) ? (pnl.range_note || pnl.rangeNote) : '';
+          if (emptyNote) {
+            content += '<div class="muted modal-section-note">' + esc(emptyNote) + '</div>';
+          }
+        } else {
+          var accurateFrom = pnl.accurate_from || pnl.accurateFrom;
+          var accurateTo = pnl.accurate_to || pnl.accurateTo;
+          var rangeNote = pnl.range_note || pnl.rangeNote || '';
+          var seriesPoints = Array.isArray(pnl.series) ? pnl.series.map(function (point) {
+            return {
+              date: point.date,
+              value: point.value
+            };
+          }) : [];
+          var allRows = Array.isArray(pnl.rows) ? pnl.rows.slice() : [];
+          var totalItems = allRows.length;
+          var pageSize = state.dailyPnlPageSize || 20;
+          var totalPages = totalItems > 0 ? Math.ceil(totalItems / pageSize) : 1;
+          var page = state.dailyPnlPage || 1;
+          if (page < 1) page = 1;
+          if (page > totalPages) page = totalPages;
+          state.dailyPnlPage = page;
+          var startIndex = (page - 1) * pageSize;
+          var pageItems = allRows.slice(startIndex, startIndex + pageSize);
+          var tableRows = pageItems.map(function (row) {
+            var date = row.date || '';
+            var dailyPnl = row.daily_pnl != null ? row.daily_pnl : row.dailyPnl;
+            var units = row.units;
+            var currentValue = row.current_value != null ? row.current_value : row.currentValue;
+            var previousValue = row.previous_value != null ? row.previous_value : row.previousValue;
+            return '<tr>' +
+              '<td>' + esc(fmtDate(date)) + '</td>' +
+              '<td class="num ' + esc(colorClassForNumber(dailyPnl)) + '">' + esc(fmtNum(dailyPnl, 2)) + '</td>' +
+              '<td class="num">' + esc(fmtNum(units, 4)) + '</td>' +
+              '<td class="num">' + esc(fmtNum(currentValue, 2)) + '</td>' +
+              '<td class="num">' + esc(fmtNum(previousValue, 2)) + '</td>' +
+              '</tr>';
+          }).join('');
+          var pageSizeOptions = [10, 20, 50, 100].map(function (size) {
+            return '<button class="tab-btn' + (pageSize === size ? ' is-active' : '') + '" type="button" data-daily-pnl-page-size="' + size + '">' + esc(size + '条/页') + '</button>';
+          }).join('');
+          var pagerSummary = '第 ' + page + ' / ' + totalPages + ' 页，共 ' + totalItems + ' 条';
+          content += '<div class="trend-panel-head">' +
+            '<div>' +
+            '<div class="strong">收益明细</div>' +
+            '<div class="muted">仅展示可由当前持仓与历史交易精确重建的日度收益区间。</div>' +
+            '</div>' +
+            '<div class="trend-panel-meta">' +
+            '<span class="pill">区间 ' + esc(fmtDate(accurateFrom)) + ' ~ ' + esc(fmtDate(accurateTo)) + '</span>' +
+            '</div>' +
+            '</div>';
+          if (rangeNote) {
+            content += '<div class="muted modal-section-note">' + esc(rangeNote) + '</div>';
+          }
+          content += renderTrendChart(seriesPoints, { mode: 'history', baselineValue: 0 }) +
+            '<div class="trend-history-toolbar">' +
+            '<div class="muted">表格按日期倒序展示每日盈亏；数据较多时可分页查看。</div>' +
+            '<div class="trend-tabs trend-page-size-tabs">' + pageSizeOptions + '</div>' +
+            '</div>' +
+            '<div class="table-wrap trend-history-table-wrap">' +
+            '<table class="table trend-history-table">' +
+            '<thead><tr><th>日期</th><th class="num">日收益</th><th class="num">份额</th><th class="num">当日市值</th><th class="num">上一日市值</th></tr></thead>' +
+            '<tbody>' + tableRows + '</tbody>' +
+            '</table>' +
+            '</div>' +
+            '<div class="trend-history-pager">' +
+            '<div class="muted">' + esc(pagerSummary) + '</div>' +
+            '<div class="actions-row compact">' +
+            '<button class="btn btn-secondary btn-sm" type="button" data-daily-pnl-page="prev"' + (page > 1 ? '' : ' disabled') + '>上一页</button>' +
+            '<button class="btn btn-secondary btn-sm" type="button" data-daily-pnl-page="next"' + (page < totalPages ? '' : ' disabled') + '>下一页</button>' +
+            '</div>' +
+            '</div>';
+        }
+      }
     }
 
     content += '</div>';
@@ -1650,19 +1859,24 @@
     if (!el) return;
     var summary = getDashboardSummary();
     var cards = [
-      { title: '持仓数量', value: String(summary.positions.length), helper: '已录入基金 / ETF 数量' },
-      { title: '持仓市值', value: fmtNum(summary.totalAmount, 2), helper: summary.latestSnapshotUpdatedAt ? ('按最新净值/累计收益口径计算，更新于 ' + fmtDateTime(summary.latestSnapshotUpdatedAt)) : '按最新净值/累计收益口径计算，不含盘中预估涨跌' },
-      { title: '记录投入金额', value: fmtNum(summary.totalRecordedAmount, 2), helper: '按录入时保存的投入金额汇总，不会随行情自动变化' },
-      { title: '当日收益参考', value: fmtNum(summary.totalDayProfit, 2), helper: '仅作盘中参考，不参与持仓市值和累计浮盈亏', className: colorClassForNumber(summary.totalDayProfit) },
-      { title: '总浮盈亏', value: fmtNum(summary.totalPnl, 2), helper: '持仓市值 - 记录投入金额，不包含盘中预估涨跌', className: colorClassForNumber(summary.totalPnl) },
-      { title: '数据语义分布', value: '官方净值 ' + summary.officialNavOnlyCount + ' / 延迟报价 ' + summary.delayedQuoteCount, helper: summary.fallbackCount > 0 ? ('另有 ' + summary.fallbackCount + ' 个持仓使用系统兜底值') : '页面会区分估值、官方净值、实时价格与延迟报价' }
+      { key: 'positionCount', title: '持仓数量', value: String(summary.positions.length), helper: '已录入基金 / ETF 数量' },
+      { key: 'totalAmount', title: '持仓市值', value: fmtNum(summary.totalAmount, 2), helper: summary.latestSnapshotUpdatedAt ? ('按最新净值/累计收益口径计算，更新于 ' + fmtDateTime(summary.latestSnapshotUpdatedAt)) : '按最新净值/累计收益口径计算，不含盘中预估涨跌' },
+      { key: 'recordedAmount', title: '记录投入金额', value: fmtNum(summary.totalRecordedAmount, 2), helper: '按录入时保存的投入金额汇总，不会随行情自动变化' },
+      { key: 'dayProfit', title: '当日收益参考', value: fmtNum(summary.totalDayProfit, 2), helper: '仅作盘中参考，不参与持仓市值和累计浮盈亏', className: colorClassForNumber(summary.totalDayProfit) },
+      { key: 'totalPnl', title: '总浮盈亏', value: fmtNum(summary.totalPnl, 2), helper: '持仓市值 - 记录投入金额，不包含盘中预估涨跌', className: colorClassForNumber(summary.totalPnl) },
+      { key: 'dataSemantics', title: '数据语义分布', value: '官方净值 ' + summary.officialNavOnlyCount + ' / 延迟报价 ' + summary.delayedQuoteCount, helper: summary.fallbackCount > 0 ? ('另有 ' + summary.fallbackCount + ' 个持仓使用系统兜底值') : '页面会区分估值、官方净值、实时价格与延迟报价' }
     ];
     el.innerHTML = cards.map(function (card) {
+      var extra = '';
+      if (card.key === 'totalPnl') {
+        extra = '<div class="summary-actions"><button class="btn btn-secondary btn-sm" type="button" data-action="open-portfolio-daily-pnl">收益明细</button></div>';
+      }
       return '' +
         '<div class="summary-card ' + esc(card.className || '') + '">' +
         '<div class="summary-title">' + esc(card.title) + '</div>' +
         '<div class="summary-value">' + esc(card.value) + '</div>' +
         '<div class="summary-helper">' + esc(card.helper) + '</div>' +
+        extra +
         '</div>';
     }).join('');
   }
@@ -1744,6 +1958,141 @@
     renderDailyLeaders();
   }
 
+  function renderBottomCandidates() {
+    var statusEl = $('bottom-candidates-status');
+    var tableEl = $('bottom-candidates-table');
+    if (!statusEl || !tableEl) return;
+
+    var data = state.bottomCandidates || { items: [], updated_at: null, ai_enabled: false, rules_only: true, message: '' };
+    var items = Array.isArray(data.items) ? data.items : [];
+
+    // 只展示有 AI 结论的候选（过滤掉 rulesOnly=true 的条目）
+    items = items.filter(function (item) {
+      var rulesOnly = !!(item.rules_only != null ? item.rules_only : item.rulesOnly);
+      var aiVerdict = item.ai_verdict || item.aiVerdict || '';
+      return !rulesOnly && aiVerdict;
+    });
+
+    if (state.panelErrors.bottomCandidates) {
+      statusEl.className = 'error status-line';
+      statusEl.textContent = '抄底候选加载失败：' + state.panelErrors.bottomCandidates;
+    } else {
+      statusEl.className = 'muted status-line';
+      var parts = [];
+      if (data.updated_at) parts.push('更新时间：' + fmtDateTime(data.updated_at));
+      if (data.message) {
+        parts.push(data.message);
+      }
+      statusEl.textContent = parts.join(' ｜ ');
+    }
+
+    if (!items.length) {
+      tableEl.innerHTML = '<div class="muted">当前暂无 AI 抄底候选。</div>';
+      return;
+    }
+
+    var rows = items.map(function (item, idx) {
+      var rank = item.rank != null ? item.rank : (idx + 1);
+      var code = item.code || '';
+      var name = item.name || '';
+      var market = item.market || 'CN';
+      var assetTag = item.asset_tag || item.assetTag || '';
+      var latestPrice = fmtNum(item.latest_price != null ? item.latest_price : item.latestPrice, 4);
+      var estimateTime = item.estimate_time || item.estimateTime || '';
+      var consecutiveDownDays = item.consecutive_down_days != null ? item.consecutive_down_days : item.consecutiveDownDays;
+      var drop10d = item.drop10d != null ? item.drop10d : item.drop_10d;
+      var drop20d = item.drop20d != null ? item.drop20d : item.drop_20d;
+      var downScore = item.down_score != null ? item.down_score : item.downScore;
+      var bullishNewsCount = item.bullish_news_count != null ? item.bullish_news_count : item.bullishNewsCount;
+      var policyNewsCount = item.policy_news_count != null ? item.policy_news_count : item.policyNewsCount;
+      var aiScore = item.ai_score != null ? item.ai_score : item.aiScore;
+      var aiVerdict = item.ai_verdict || item.aiVerdict || '';
+      var aiReason = item.ai_reason || item.aiReason || '';
+      var newsSummary = item.news_summary || item.newsSummary || '';
+      var rulesOnly = !!(item.rules_only != null ? item.rules_only : item.rulesOnly);
+
+      var aiVerdictText = aiVerdict || '未给出结论';
+      var aiClass = aiScore != null ? colorClassForNumber(aiScore - 50) : '';
+
+      var newsParts = [];
+      if (bullishNewsCount != null) newsParts.push('利好新闻：' + String(bullishNewsCount));
+      if (policyNewsCount != null) newsParts.push('政策新闻：' + String(policyNewsCount));
+      if (newsSummary) newsParts.push(newsSummary);
+
+      return '' +
+        '<tr>' +
+        '<td class="num">' + esc(rank) + '</td>' +
+        '<td><div class="strong">' + esc(name || code) + '</div><div class="muted">' + esc(code) + ' / ' + esc(assetTag || market) + '</div></td>' +
+        '<td class="num">' + esc(latestPrice) + '</td>' +
+        '<td>' + esc(estimateTime || '-') + '</td>' +
+        '<td class="num">' + esc(consecutiveDownDays != null ? String(consecutiveDownDays) : '-') + '</td>' +
+        '<td class="num">' + esc(drop10d != null ? fmtSignedPct(drop10d) : '-') + '</td>' +
+        '<td class="num">' + esc(drop20d != null ? fmtSignedPct(drop20d) : '-') + '</td>' +
+        '<td class="num">' + esc(downScore != null ? fmtNum(downScore, 2) : '-') + '</td>' +
+        '<td>' + esc(newsParts.join('；')) + '</td>' +
+        '<td class="num ' + esc(aiClass) + '"><div>' + esc(aiScore != null ? fmtNum(aiScore, 0) : '-') + '</div><div class="muted">' + esc(aiVerdictText) + '</div></td>' +
+        '<td>' + esc(aiReason || '-') + '</td>' +
+        '</tr>';
+    }).join('');
+
+    tableEl.innerHTML = '' +
+      '<table class="table bottom-candidates-table">' +
+      '<thead><tr>' +
+      '<th class="num">#</th>' +
+      '<th>基金</th>' +
+      '<th class="num">估值/现价</th>' +
+      '<th>时间</th>' +
+      '<th class="num">连跌天数</th>' +
+      '<th class="num">近 10 日跌幅</th>' +
+      '<th class="num">近 20 日跌幅</th>' +
+      '<th class="num">下跌评分</th>' +
+      '<th>相关新闻</th>' +
+      '<th class="num">AI 评分/结论</th>' +
+      '<th>AI 主要理由</th>' +
+      '</tr></thead>' +
+      '<tbody>' + rows + '</tbody>' +
+      '</table>';
+  }
+
+  function openBottomCandidatesModal() {
+    if (!ensureAuthedOrRedirect()) return;
+    state.bottomCandidatesModalOpen = true;
+    var modal = $('bottom-candidates-modal');
+    if (modal) modal.hidden = false;
+    if (!state.bottomCandidatesLoaded) {
+      refreshBottomCandidates();
+    } else {
+      renderBottomCandidates();
+    }
+  }
+
+  function closeBottomCandidatesModal() {
+    state.bottomCandidatesModalOpen = false;
+    var modal = $('bottom-candidates-modal');
+    if (modal) modal.hidden = true;
+  }
+
+  async function refreshBottomCandidates() {
+    state.panelErrors.bottomCandidates = '';
+    var statusEl = $('bottom-candidates-status');
+    var tableEl = $('bottom-candidates-table');
+    if (statusEl) {
+      statusEl.className = 'muted status-line';
+      statusEl.textContent = '加载中...';
+    }
+    if (tableEl) {
+      tableEl.innerHTML = '<div class="muted">加载中...</div>';
+    }
+    try {
+      var data = await api.apiFetch('/api/market/bottom-candidates', { method: 'GET' });
+      state.bottomCandidates = data || { items: [], updated_at: null, ai_enabled: false, rules_only: true, message: '' };
+      state.bottomCandidatesLoaded = true;
+    } catch (e) {
+      state.bottomCandidates = { items: [], updated_at: null, ai_enabled: false, rules_only: true, message: '' };
+      state.panelErrors.bottomCandidates = e && e.message ? e.message : '加载失败';
+    }
+    renderBottomCandidates();
+  }
   function renderPositions() {
     var el = $('positions');
     if (!el) return;
@@ -1902,8 +2251,29 @@
     }
 
     function renderHolding(items) {
+      function classifyHoldingAction(action) {
+        var a = String(action || '').trim();
+        if (!a) return '不操作';
+        if (a.indexOf('清仓') >= 0) return '清仓';
+        if (a.indexOf('加仓') >= 0) return '加仓';
+        if (a.indexOf('减仓') >= 0 || a.indexOf('控制仓位') >= 0) return '减仓';
+        if (a === '继续持有' || a === '继续观察' || a === '暂不操作') return '不操作';
+        return '不操作';
+      }
       if (!items.length) return '<div class="muted">暂无持有建议。</div>';
-      return items.map(function (item) {
+
+      // 按今日操作分组排序：清仓 -> 减仓 -> 加仓 -> 不操作
+      var sortedItems = items.slice().sort(function (a, b) {
+        var orderMap = { '清仓': 0, '减仓': 1, '加仓': 2, '不操作': 3 };
+        var aClass = classifyHoldingAction(a.action);
+        var bClass = classifyHoldingAction(b.action);
+        var aOrder = orderMap[aClass] != null ? orderMap[aClass] : 99;
+        var bOrder = orderMap[bClass] != null ? orderMap[bClass] : 99;
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        return 0;
+      });
+
+      return '<div class="advice-holding-grid">' + sortedItems.map(function (item) {
         var positionId = item.position_id != null ? item.position_id : item.positionId;
         var code = item.code || '';
         var position = positionId != null
@@ -1922,6 +2292,8 @@
           renderMetricPill('今日涨跌', effectiveDayChange != null ? fmtSignedPct(effectiveDayChange) : null, colorClassForNumber(effectiveDayChange)) +
           renderMetricPill('持仓收益', positionReturnPct != null ? fmtSignedPct(positionReturnPct) : null, colorClassForNumber(positionReturnPct)) +
           renderMetricPill('持仓市值', liveAmount != null ? fmtNum(liveAmount, 2) : null);
+        var actionText = item.action || '';
+        var actionClass = classifyHoldingAction(actionText);
         var actions = '';
         if (position) {
           actions += '<button class="btn btn-secondary btn-sm" type="button" data-advice-focus-position="' + esc(position.id) + '">定位持仓</button>';
@@ -1937,7 +2309,7 @@
           '<div class="advice-item-head">' +
           '<div>' +
           '<div class="advice-item-title">' + esc(item.name || '-') + '（' + esc(code || '-') + '）</div>' +
-          '<div class="advice-item-meta">动作：' + esc(item.action || '-') + ' / 状态：' + esc(item.status || '-') + '</div>' +
+          '<div class="advice-item-meta">动作：' + esc(actionText || '-') + ' / 今日操作：' + esc(actionClass) + ' / 状态：' + esc(item.status || '-') + '</div>' +
           '</div>' +
           (snapshot ? '<span class="pill">' + esc(getSnapshotDisplayValueLabel(snapshot)) + '</span>' : '') +
           '</div>' +
@@ -1947,7 +2319,7 @@
           '<div class="advice-item-risk">风险：' + esc(item.risk_warning || item.riskWarning || '-') + '</div>' +
           (actions ? '<div class="advice-item-actions">' + actions + '</div>' : '') +
           '</div>';
-      }).join('');
+      }).join('') + '</div>';
     }
 
     function renderCandidates(items) {
@@ -2220,13 +2592,76 @@
     }
   }
 
+  async function loadPositionDailyPnl(positionOrId, options) {
+    options = options || {};
+    var positionId = positionOrId && positionOrId.id != null ? positionOrId.id : positionOrId;
+    if (!positionId) {
+      return;
+    }
+    var key = String(positionId);
+    if (!options.force && (state.positionDailyPnlById[key] || state.positionDailyPnlLoadingById[key])) {
+      return;
+    }
+    state.positionDailyPnlLoadingById[key] = true;
+    state.positionDailyPnlErrorById[key] = '';
+    renderTrendModal();
+    try {
+      var data = await api.apiFetch('/api/positions/' + encodeURIComponent(String(positionId)) + '/daily-pnl', { method: 'GET' });
+      state.positionDailyPnlById[key] = data || null;
+    } catch (e) {
+      state.positionDailyPnlErrorById[key] = e && e.message ? e.message : '加载失败';
+    } finally {
+      delete state.positionDailyPnlLoadingById[key];
+      renderTrendModal();
+    }
+  }
+
+  async function loadPortfolioDailyPnl(options) {
+    options = options || {};
+    if (!options.force && (state.portfolioDailyPnl || state.portfolioDailyPnlLoading)) {
+      return;
+    }
+    state.portfolioDailyPnlLoading = true;
+    state.portfolioDailyPnlError = '';
+    renderTrendModal();
+    try {
+      var data = await api.apiFetch('/api/positions/daily-pnl/portfolio', { method: 'GET' });
+      state.portfolioDailyPnl = data || null;
+    } catch (e) {
+      state.portfolioDailyPnlError = e && e.message ? e.message : '加载失败';
+    } finally {
+      state.portfolioDailyPnlLoading = false;
+      renderTrendModal();
+    }
+  }
+
+  function openPortfolioDailyPnl() {
+    if (!ensureAuthedOrRedirect()) return;
+    stopTrendRefreshTimer();
+    state.trendModalMode = 'portfolio';
+    state.trendModalPositionId = null;
+    state.trendModalTab = 'daily_pnl';
+    state.trendHistoryRange = '1y';
+    state.trendHistoryPage = 1;
+    state.trendHistoryPageSize = 20;
+    state.dailyPnlRange = '1y';
+    state.dailyPnlPage = 1;
+    state.dailyPnlPageSize = 20;
+    renderTrendModal();
+    loadPortfolioDailyPnl({ force: false });
+  }
+
   function closeTrendModal() {
     stopTrendRefreshTimer();
+    state.trendModalMode = null;
     state.trendModalPositionId = null;
     state.trendModalTab = 'intraday';
     state.trendHistoryRange = '1y';
     state.trendHistoryPage = 1;
     state.trendHistoryPageSize = 20;
+    state.dailyPnlRange = '1y';
+    state.dailyPnlPage = 1;
+    state.dailyPnlPageSize = 20;
     renderTrendModal();
   }
 
@@ -2239,6 +2674,7 @@
     state.trendModalPositionId = position.id;
     state.trendModalTab = 'intraday';
     state.trendHistoryPage = 1;
+    state.dailyPnlPage = 1;
     renderTrendModal();
     startTrendRefreshTimer();
     loadTrendForPosition(position, { force: false });
@@ -2506,9 +2942,21 @@
       });
     }
 
+    if (hasEl('btn-open-bottom-candidates')) {
+      $('btn-open-bottom-candidates').addEventListener('click', function () {
+        openBottomCandidatesModal();
+      });
+    }
+
     if (hasEl('btn-close-fund-leaders-modal')) {
       $('btn-close-fund-leaders-modal').addEventListener('click', function () {
         closeFundLeadersModal();
+      });
+    }
+
+    if (hasEl('btn-close-bottom-candidates-modal')) {
+      $('btn-close-bottom-candidates-modal').addEventListener('click', function () {
+        closeBottomCandidatesModal();
       });
     }
 
@@ -2641,6 +3089,17 @@
       });
     }
 
+    if (hasEl('summary-grid')) {
+      $('summary-grid').addEventListener('click', function (e) {
+        var t = e.target;
+        if (!t || !t.getAttribute) return;
+        var action = t.getAttribute('data-action');
+        if (action === 'open-portfolio-daily-pnl') {
+          openPortfolioDailyPnl();
+        }
+      });
+    }
+
     if (hasEl('btn-close-trend-modal')) {
       $('btn-close-trend-modal').addEventListener('click', function () {
         closeTrendModal();
@@ -2659,6 +3118,14 @@
       $('fund-leaders-modal').addEventListener('click', function (e) {
         if (e.target === $('fund-leaders-modal')) {
           closeFundLeadersModal();
+        }
+      });
+    }
+
+    if (hasEl('bottom-candidates-modal')) {
+      $('bottom-candidates-modal').addEventListener('click', function (e) {
+        if (e.target === $('bottom-candidates-modal')) {
+          closeBottomCandidatesModal();
         }
       });
     }
@@ -2686,12 +3153,23 @@
         var tab = t.getAttribute('data-trend-tab');
         if (tab) {
           state.trendModalTab = tab;
-          renderTrendModal();
           if (tab === 'intraday') {
             startTrendRefreshTimer();
           } else {
             stopTrendRefreshTimer();
           }
+          if (tab === 'daily_pnl') {
+            state.dailyPnlPage = 1;
+            if (state.trendModalMode === 'position') {
+              var currentPosition = getTrendModalPosition();
+              if (currentPosition) {
+                loadPositionDailyPnl(currentPosition, { force: false });
+              }
+            } else if (state.trendModalMode === 'portfolio') {
+              loadPortfolioDailyPnl({ force: false });
+            }
+          }
+          renderTrendModal();
           return;
         }
         var range = t.getAttribute('data-history-range');
@@ -2725,6 +3203,24 @@
           if (currentPosition) {
             loadTrendForPosition(currentPosition, { force: true });
           }
+          return;
+        }
+        var pnlPageSize = t.getAttribute('data-daily-pnl-page-size');
+        if (pnlPageSize) {
+          state.dailyPnlPageSize = Number(pnlPageSize) || 20;
+          state.dailyPnlPage = 1;
+          renderTrendModal();
+          return;
+        }
+        var pnlPageAction = t.getAttribute('data-daily-pnl-page');
+        if (pnlPageAction === 'prev') {
+          state.dailyPnlPage = Math.max(1, state.dailyPnlPage - 1);
+          renderTrendModal();
+          return;
+        }
+        if (pnlPageAction === 'next') {
+          state.dailyPnlPage = state.dailyPnlPage + 1;
+          renderTrendModal();
           return;
         }
         var nav = t.getAttribute('data-trend-nav');

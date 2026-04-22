@@ -17,6 +17,7 @@ D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\advice\mapper\
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\common\dto\DetailResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\entity\PositionEntity.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\security\JwtService.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\service\BottomFishingService.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\review\service\TradeReviewService.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\dto\SimDecisionResult.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\common\exception\ApiExceptionHandler.java
@@ -27,19 +28,23 @@ D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\auth\dto\Token
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\service\CnMarketService.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\mapper\SimAccountMapper.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\review\controller\TradeReviewController.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\dto\DailyValuePoint.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\entity\SimPositionEntity.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\dto\SnapshotResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\PositionTradeResponse.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\service\PositionDailyPnlService.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\advice\dto\AdviceHistoryResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\common\exception\NotFoundException.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\auth\controller\AuthController.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\dto\SimStageStats.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\common\controller\HealthController.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\config\JacksonConfig.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\dto\BottomCandidatesResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\integration\llm\Mytest.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\dto\SimHoldingCompareItem.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\entity\SimRunEntity.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\PositionResolveResponse.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\DailyPnlPoint.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\controller\PositionController.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\entity\SimAccountEntity.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\advice\dto\HoldingAdviceItem.java
@@ -59,6 +64,7 @@ D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\entit
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\PositionResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\PositionRequest.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\mapper\CnFundEstimateSampleMapper.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\PositionDailyPnlResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\advice\dto\AdviceTaskStartResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\dto\CnFundEstimateResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\mapper\SimRunMapper.java
@@ -66,6 +72,7 @@ D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\dto\SimIni
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\config\MyBatisPlusConfig.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\review\dto\YesterdayTradeReviewItem.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\advice\dto\AdviceLatestResponse.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\DailyPnlRow.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\controller\MarketController.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\service\MarketSnapshotService.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\advice\service\AdviceRuleEngine.java
@@ -84,6 +91,8 @@ D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\auth\dto\UserR
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\sim\dto\SimDecisionAction.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\news\dto\NewsItem.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\advice\dto\AdviceTaskStatusResponse.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\dto\BottomCandidateItem.java
+D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\position\dto\PortfolioDailyPnlResponse.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\market\service\CnFundEstimateSamplingScheduler.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\security\PasswordService.java
 D:\mycode\fund-advisor\backend-java\src\main\java\com\fundadvisor\auth\dto\LoginRequest.java

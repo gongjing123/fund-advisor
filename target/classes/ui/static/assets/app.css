@@ -300,6 +300,10 @@ h1, h2, h3 { margin: 10px 0 12px; }
   font-size: 12px;
 }
 
+.summary-actions {
+  margin-top: 8px;
+}
+
 .section-head,
 .subsection-head {
   display: flex;
@@ -799,6 +803,16 @@ h1, h2, h3 { margin: 10px 0 12px; }
   padding: 12px;
   background: rgba(255,255,255,0.04);
   margin-bottom: 10px;
+}
+
+.advice-holding-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
+}
+
+.advice-holding-grid .advice-item {
+  margin-bottom: 0;
 }
 
 .advice-item-title {
@@ -1836,6 +1850,42 @@ h1, h2, h3 { margin: 10px 0 12px; }
 .compact-table td {
   padding-top: 8px;
   padding-bottom: 8px;
+}
+
+#positions .merged-position-table th,
+#positions .merged-position-table td {
+  padding: 8px 6px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+#positions .merged-position-table .sortable-header,
+#positions .merged-position-table .sort-btn {
+  white-space: normal;
+  line-height: 1.35;
+}
+
+#positions .merged-position-table td:nth-child(1),
+#positions .merged-position-table td:nth-child(2),
+#positions .merged-position-table td:nth-child(13),
+#positions .merged-position-table td:nth-child(14),
+#positions .merged-position-table td:nth-child(15) {
+  max-width: 180px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#positions .merged-position-table .semantic-pill-row {
+  gap: 4px;
+}
+
+#positions .merged-position-table .semantic-pill {
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+#positions .merged-position-table .btn-sm {
+  padding: 5px 8px;
 }
 
 .empty-state {

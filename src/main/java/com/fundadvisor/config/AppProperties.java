@@ -23,6 +23,8 @@ public class AppProperties {
     private int cnFundEstimateSamplingIntervalSeconds = 60;
     private int cnFundEstimateSamplingRetentionDays = 7;
     private String cnFundEstimateSamplingZoneId = "Asia/Shanghai";
+    private boolean cnFundEstimateFullMarketSamplingEnabled = false;
+    private int cnFundEstimateFullMarketSamplingLimit = 3000;
 
     public String getProjectName() { return projectName; }
     public void setProjectName(String projectName) { this.projectName = projectName; }
@@ -54,6 +56,10 @@ public class AppProperties {
     public void setCnFundEstimateSamplingRetentionDays(int cnFundEstimateSamplingRetentionDays) { this.cnFundEstimateSamplingRetentionDays = cnFundEstimateSamplingRetentionDays; }
     public String getCnFundEstimateSamplingZoneId() { return cnFundEstimateSamplingZoneId; }
     public void setCnFundEstimateSamplingZoneId(String cnFundEstimateSamplingZoneId) { this.cnFundEstimateSamplingZoneId = cnFundEstimateSamplingZoneId; }
+    public boolean isCnFundEstimateFullMarketSamplingEnabled() { return cnFundEstimateFullMarketSamplingEnabled; }
+    public void setCnFundEstimateFullMarketSamplingEnabled(boolean cnFundEstimateFullMarketSamplingEnabled) { this.cnFundEstimateFullMarketSamplingEnabled = cnFundEstimateFullMarketSamplingEnabled; }
+    public int getCnFundEstimateFullMarketSamplingLimit() { return cnFundEstimateFullMarketSamplingLimit; }
+    public void setCnFundEstimateFullMarketSamplingLimit(int cnFundEstimateFullMarketSamplingLimit) { this.cnFundEstimateFullMarketSamplingLimit = cnFundEstimateFullMarketSamplingLimit; }
 
     public List<String> getAllowedOriginList() {
         if (allowedOrigins == null || allowedOrigins.trim().isEmpty()) {

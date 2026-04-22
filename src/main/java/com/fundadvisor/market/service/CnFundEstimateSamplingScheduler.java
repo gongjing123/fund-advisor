@@ -76,15 +76,75 @@ public class CnFundEstimateSamplingScheduler {
         if (!isTradingTime()) {
             return;
         }
-        Set<String> codes = sampleService.normalizeDistinctCodes(loadTrackedCnFundCodes());
-        for (String code : codes) {
+
+        // 采集持仓基金（高优先级，每次都采）
+        Set<String> trackedCodes = sampleService.normalizeDistinctCodes(loadTrackedCnFundCodes());
+        log.info("Sampling {} tracked funds", trackedCodes.size());
+        for (String code : trackedCodes) {
             try {
                 String fundName = cnMarketService.lookupName(code);
                 CnFundEstimateRaw raw = cnMarketService.getCnFundEstimateRaw(code);
                 sampleService.saveSampleIfAbsent(code, fundName, raw);
             } catch (Exception e) {
-                log.warn("Failed to sample CN fund estimate for code={}", code, e);
+                log.warn("Failed to sample tracked CN fund estimate for code={}", code, e);
             }
+        }
+
+        // 采集全市场基金（用于涨跌榜）
+        if (appProperties.isCnFundEstimateFullMarketSamplingEnabled()) {
+            sampleFullMarket();
+        }
+    }
+
+    private void sampleFullMarket() {
+        try {
+            String script = cnMarketService.readFundCodeSearchScript();
+            if (script == null || script.isEmpty()) {
+                log.warn("Failed to load fund code search script for full market sampling");
+                return;
+            }
+
+            List<String> allCodes = cnMarketService.parseFundCodesFromScript(script);
+            int limit = appProperties.getCnFundEstimateFullMarketSamplingLimit();
+            if (limit > 0 && allCodes.size() > limit) {
+                allCodes = allCodes.subList(0, limit);
+            }
+
+            log.info("Sampling {} funds for full market (out of {} total)", allCodes.size(), allCodes.size());
+
+            int successCount = 0;
+            int errorCount = 0;
+
+            for (int i = 0; i < allCodes.size(); i++) {
+                String code = allCodes.get(i);
+
+                // 添加延迟避免限流
+                if (i > 0 && i % 50 == 0) {
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+
+                try {
+                    String fundName = cnMarketService.lookupName(code);
+                    CnFundEstimateRaw raw = cnMarketService.getCnFundEstimateRaw(code);
+                    if (sampleService.saveSampleIfAbsent(code, fundName, raw)) {
+                        successCount++;
+                    }
+                } catch (Exception e) {
+                    errorCount++;
+                    if (errorCount % 100 == 0) {
+                        log.warn("Full market sampling errors: {}", errorCount);
+                    }
+                }
+            }
+
+            log.info("Full market sampling completed: {} success, {} errors", successCount, errorCount);
+        } catch (Exception e) {
+            log.warn("Full market sampling failed", e);
         }
     }
 

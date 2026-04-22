@@ -37,9 +37,13 @@ app:
 #  openai-api-key: sk-dCmf6LYAX7DxT3t_OkQS3PLuMyz_H0szFaJNCIeoyoeGBzYJhnCkx50VnbE
 #  openai-base-url: https://code.claudex.us.ci/v1
 #  openai-model: claude-haiku-4-5
-  openai-api-key: sk-pkPx0S4mH2ihuAKURNCobUHfl7BunrS3FuWbmug0jviqh9WB
-  openai-base-url: https://newapi.zhx47.top
-  openai-model: gpt-5.4
+#  openai-api-key: sk-pkPx0S4mH2ihuAKURNCobUHfl7BunrS3FuWbmug0jviqh9WB
+#  openai-base-url: https://newapi.zhx47.top
+  openai-api-key: sk-D6uX0hI9ROVBrNfiAWVXIx1iuMf8bwNU9j5BuIy4DiDPb0GP
+  openai-base-url: https://ai.huaibao.top
+#  openai-api-key: sk-34d167d1678115bf33eab2f6b1ba9c3a8cc716bf915c66a3f3d1cd9b7d2b329e
+#  openai-base-url: https://icoe.pp.ua
+  openai-model: gpt-5.2
   anthropic-api-key: ""
   llm-timeout-seconds: 1800
   tavily-api-key: ${TAVILY_API_KEY:}
@@ -47,3 +51,5 @@ app:
   cn-fund-estimate-sampling-interval-seconds: ${CN_FUND_ESTIMATE_SAMPLING_INTERVAL_SECONDS:60}
   cn-fund-estimate-sampling-retention-days: ${CN_FUND_ESTIMATE_SAMPLING_RETENTION_DAYS:7}
   cn-fund-estimate-sampling-zone-id: ${CN_FUND_ESTIMATE_SAMPLING_ZONE_ID:Asia/Shanghai}
+  cn-fund-estimate-full-market-sampling-enabled: ${CN_FUND_ESTIMATE_FULL_MARKET_SAMPLING_ENABLED:true}
+  cn-fund-estimate-full-market-sampling-limit: ${CN_FUND_ESTIMATE_FULL_MARKET_SAMPLING_LIMIT:3000}

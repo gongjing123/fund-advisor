@@ -21,6 +21,7 @@
     <div class="topbar-actions">
       <div class="topbar-user">当前用户：<span id="current-username">加载中...</span></div>
       <button id="btn-open-fund-leaders" class="btn btn-secondary" type="button">基金涨跌榜</button>
+      <button id="btn-open-bottom-candidates" class="btn btn-secondary" type="button">抄底候选</button>
       <button id="btn-refresh" class="btn btn-secondary" type="button">刷新首页/持仓</button>
       <button id="btn-logout" class="btn btn-secondary" type="button">退出登录</button>
     </div>
@@ -258,6 +259,20 @@
           <div id="daily-losers" class="table-wrap"></div>
         </section>
       </div>
+    </div>
+  </div>
+
+  <div id="bottom-candidates-modal" class="modal-backdrop" hidden>
+    <div class="modal-card trend-modal-card" role="dialog" aria-modal="true" aria-labelledby="bottom-candidates-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="bottom-candidates-title">抄底候选（AI 结论）</h2>
+          <div class="muted">先用规则筛选出疑似超跌标的，再只展示 AI 给出明确结论的候选。</div>
+        </div>
+        <button id="btn-close-bottom-candidates-modal" class="btn btn-secondary" type="button">关闭</button>
+      </div>
+      <div id="bottom-candidates-status" class="muted status-line"></div>
+      <div id="bottom-candidates-table" class="table-wrap"></div>
     </div>
   </div>
 

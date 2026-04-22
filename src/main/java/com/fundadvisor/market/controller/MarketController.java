@@ -1,9 +1,11 @@
 package com.fundadvisor.market.controller;
 
+import com.fundadvisor.market.dto.BottomCandidatesResponse;
 import com.fundadvisor.market.dto.CnFundEstimateResponse;
 import com.fundadvisor.market.dto.CnFundTrendResponse;
 import com.fundadvisor.market.dto.DailyLeadersResponse;
 import com.fundadvisor.market.dto.SnapshotResponse;
+import com.fundadvisor.market.service.BottomFishingService;
 import com.fundadvisor.market.service.CnMarketService;
 import com.fundadvisor.market.service.MarketSnapshotService;
 import com.fundadvisor.security.CurrentUserProvider;
@@ -20,11 +22,16 @@ import javax.servlet.http.HttpServletRequest;
 public class MarketController {
     private final MarketSnapshotService marketSnapshotService;
     private final CnMarketService cnMarketService;
+    private final BottomFishingService bottomFishingService;
     private final CurrentUserProvider currentUserProvider;
 
-    public MarketController(MarketSnapshotService marketSnapshotService, CnMarketService cnMarketService, CurrentUserProvider currentUserProvider) {
+    public MarketController(MarketSnapshotService marketSnapshotService,
+                            CnMarketService cnMarketService,
+                            BottomFishingService bottomFishingService,
+                            CurrentUserProvider currentUserProvider) {
         this.marketSnapshotService = marketSnapshotService;
         this.cnMarketService = cnMarketService;
+        this.bottomFishingService = bottomFishingService;
         this.currentUserProvider = currentUserProvider;
     }
 
@@ -38,6 +45,12 @@ public class MarketController {
     public DailyLeadersResponse getDailyLeaders(HttpServletRequest request) {
         currentUserProvider.require(request);
         return cnMarketService.getDailyLeaders();
+    }
+
+    @GetMapping("/bottom-candidates")
+    public BottomCandidatesResponse getBottomCandidates(HttpServletRequest request) {
+        currentUserProvider.require(request);
+        return bottomFishingService.listBottomCandidates();
     }
 
     @GetMapping("/cn-fund/estimate")

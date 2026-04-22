@@ -94,7 +94,10 @@ public class AdviceRuleEngine {
             }
 
             if (dayChange != null && return1m != null) {
-                if (dayChange >= 1.2d && return1m >= 2d && (positionReturnPct == null || positionReturnPct >= -3d)) {
+                if (positionReturnPct != null && positionReturnPct <= -20d && return3m != null && return3m <= -15d) {
+                    action = "清仓";
+                    status = "趋势明显走坏";
+                } else if (dayChange >= 1.2d && return1m >= 2d && (positionReturnPct == null || positionReturnPct >= -3d)) {
                     action = "继续持有";
                     status = "趋势仍在";
                 } else if (dayChange <= -2d || return1m <= -5d || (return3m != null && return3m <= -8d)) {

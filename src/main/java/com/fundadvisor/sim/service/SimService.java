@@ -58,7 +58,7 @@ import java.util.concurrent.Executor;
 public class SimService {
     private static final Logger log = LoggerFactory.getLogger(SimService.class);
     private static final double DEFAULT_PRINCIPAL = 10000d;
-    private static final LocalTime RUN_TIME = LocalTime.of(14, 30);
+    private static final LocalTime RUN_TIME = LocalTime.of(13, 00);
     private static final long PREVIEW_TTL_MINUTES = 30L;
     private static final long DASHBOARD_CACHE_TTL_MS = 5000L;
 
@@ -122,7 +122,7 @@ public class SimService {
         SimAccountEntity account = new SimAccountEntity();
         account.setUserId(user.getId());
         account.setInitialPrincipal(initialPrincipal);
-        account.setCashBalance(round2(DEFAULT_PRINCIPAL - initialPrincipal));
+        account.setCashBalance(0d);
         account.setStatus("active");
         account.setSourcePositionSnapshotJson(writeJson(realPositions));
         simAccountMapper.insert(account);
@@ -159,6 +159,9 @@ public class SimService {
             allocated += valueOrZero(sim.getAmount());
             positionCount++;
         }
+        // 账户总资产上限为 DEFAULT_PRINCIPAL：
+        // - 若真实持仓总额超过上限，则按比例缩放持仓，总资产不超过上限；
+        // - 若真实持仓总额低于上限，则完整镜像真实持仓，其余部分作为可用现金。
         account.setCashBalance(round2(Math.max(0d, DEFAULT_PRINCIPAL - allocated)));
         account.setStartingAsset(round2(account.getCashBalance() + totalMarketValue(loadSimPositions(account.getId()))));
         simAccountMapper.updateById(account);
@@ -458,7 +461,21 @@ public class SimService {
         SimDecisionResult fallback = buildRuleDecision(snapshots);
         try {
             String prompt = buildPrompt(account, snapshots, news);
-            Map<String, Object> raw = llmService.generateJson(prompt);
+            Map<String, Object> raw = llmService.generateJson(prompt, new LlmService.LlmStreamListener() {
+                @Override
+                public void onVisibleText(String textDelta) {
+                    // Sim preview does not expose incremental text, but passing a listener keeps
+                    // OpenAI-compatible providers on the streaming path, which is more stable.
+                }
+
+                @Override
+                public void onRetry(int attempt, int maxAttempts, String message) {
+                    log.info("Retrying sim LLM decision generation: attempt={}/{}, message={}",
+                            attempt,
+                            maxAttempts,
+                            safeMessage(message));
+                }
+            });
             return mergeDecision(parseDecision(raw), fallback);
         } catch (Exception ex) {
             log.warn("LLM decision generation failed, falling back to rules", ex);
@@ -806,7 +823,7 @@ public class SimService {
 
     private void validateRunTime() {
         if (currentTime().isBefore(RUN_TIME)) {
-            throw new IllegalArgumentException("请在 14:30 后再触发 AI 模拟操盘");
+            throw new IllegalArgumentException("请在 14:00 后再触发 AI 模拟操盘");
         }
     }
 
@@ -828,17 +845,39 @@ public class SimService {
                                List<SnapshotItem> snapshots,
                                NewsResponse news) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是一个基金与 ETF 的模拟操盘助手。请基于当前模拟账户持仓、新闻和市场快照，输出今日可执行的 JSON 决策。\n\n");
-        sb.append("约束：\n");
-        sb.append("1. 只输出 JSON。\n");
-        sb.append("2. 顶层必须包含 actions, portfolio_view, risk_warning, decision_basis, data_quality_notes。\n");
-        sb.append("3. actions 每项必须包含 code, name, asset_type, market, action, amount, reason, priority。\n");
-        sb.append("4. action 只能是 BUY、SELL、CLOSE、HOLD。\n");
-        sb.append("5. amount 表示本次建议买卖金额，单位为人民币或美元对应币种，不要返回份额。\n");
-        sb.append("6. 如果没有足够把握，就返回 HOLD。\n");
-        sb.append("7. 优先控制集中度和回撤，再考虑新增仓位。\n");
-        sb.append("8. 当前模拟账户资金基线约为 ").append(round2(valueOrZero(account.getStartingAsset()))).append("，现金余额约为 ").append(round2(valueOrZero(account.getCashBalance()))).append("。\n\n");
-        sb.append("以下是输入数据：\n");
+        sb.append("你是一个偏短线、节奏感强的基金与 ETF 模拟操盘助手，用于帮助用户在 AI 模拟盘中进行 T+1 模拟交易。请基于当前模拟账户持仓、新闻和市场快照，输出今日可执行的 JSON 决策。\n\n");
+        sb.append("整体目标：在控制极端风险的前提下，积极利用短线波动做高抛低吸，敢于在合理区间加减仓，提高资金使用效率，而不是长期空仓观望。\n\n");
+
+        sb.append("硬性约束：\n");
+        sb.append("1. 只输出 JSON，不要输出任何解释性文字或 markdown。\n");
+        sb.append("2. 顶层必须包含 actions, portfolio_view, risk_warning, decision_basis, data_quality_notes 这五个字段。\n");
+        sb.append("3. actions 必须是数组；每项必须包含 code, name, asset_type, market, action, amount, reason, priority。\n");
+        sb.append("4. action 只能是 BUY、SELL、CLOSE、HOLD 之一（大写字符串）。\n");
+        sb.append("5. amount 必须是 JSON 数字，表示本次建议买卖金额（以标的币种计价，如 CNY 或 USD），不要带单位、百分号或其他文字，也不要返回份额。\n");
+        sb.append("6. portfolio_view、risk_warning 必须是简短中文字符串，概括本次模拟操盘的整体思路和风险提示。\n");
+        sb.append("7. decision_basis 和 data_quality_notes 必须是字符串数组，每个元素是一句简短中文说明。\n");
+        sb.append("8. 所有 code 必须来自输入 snapshots 数组中的标的，不要发明新的代码或名称。\n");
+        sb.append("9. 对于 snapshots 中权重较高的持仓（例如单一标的权重 ≥ 10%），最好输出一条对应动作；权重较低或信号不明确的持仓可以给出 HOLD 动作，避免过度交易。\n");
+        sb.append("10. 如果行情价格不可用于交易（例如 pricing_usable_for_trade=false，或只有上一净值 / 估算净值且无法当日成交），应优先选择 HOLD，并在 reason 和 data_quality_notes 中说明原因。\n");
+        sb.append("11. 如果对某个标的没有足够把握，宁可给出 HOLD 或较小金额的 BUY/SELL，而不是给出激进的大额交易。\n");
+        sb.append("12. 若输入数据明显不完整（例如大量快照缺少 day_change_pct、position_amount 或 latest_price_or_nav），应整体收敛交易强度，大部分标的使用 HOLD，并在 data_quality_notes 中写明‘数据不完整，本次模拟动作仅供参考’。\n");
+        sb.append("13. 同一 code 最多输出一条动作记录，priority 可以按重要性或执行优先级从 1 开始依次递增。\n");
+        sb.append("14. BUY 金额总和通常可以在 cash_balance 的 60%-100% 区间内灵活使用，SELL/CLOSE 金额不应超过对应持仓当前市值。\n");
+        sb.append("15. 对于你打算新建仓位的中国标的（market=CN），标的必须是普通公募基金，asset_type 必须为 cn_fund，且可以在支付宝等场外渠道直接购买；严禁使用中国 ETF、LOF、场内基金或任何需要证券账户才能买入的品种作为新建仓对象。\n\n");
+
+        sb.append("决策建议（非硬性规则）：\n");
+        sb.append("- 总体风格：偏短线、注重节奏，尽量在有明确短线信号的标的上给出可执行动作，而不是全部 HOLD。\n");
+        sb.append("- 若单日跌幅明显（例如 day_change_pct ≤ -1.5%），且中短期收益尚可或仍在上升通道，可以考虑相对积极的 BUY（如现有仓位金额的 15%-30%，或给出一个不小于几百元的金额），用于博弈反弹和加速修复。\n");
+        sb.append("- 若持仓已有一定浮盈（例如 position_return_pct ≥ 8%-10%），且近期出现放量上涨或连续上攻，可以建议分批 SELL 锁定收益（例如每次卖出持仓金额的 20%-40%），视趋势强弱决定是否保留一部分仓位继续观察。\n");
+        sb.append("- 对权重过高（例如单一标的权重 ≥ 20%-25%）的持仓，应更果断地通过 SELL 或部分 CLOSE 降低集中度，给其它有机会的标的腾出仓位。\n");
+        sb.append("- CLOSE 适用于：短线和中期趋势都明显走坏、且出现更好的替代机会时，可以选择一次性或分两次退出；否则更倾向于分批 SELL 或保留小仓位试错。\n");
+        sb.append("- risk_warning 中建议提醒：这是模拟盘，不构成真实投资建议；短线频繁交易会增加噪音和回撤风险，真实操作时应结合自身风险偏好适当收敛节奏。\n\n");
+
+        sb.append("当前模拟账户概况（仅供你参考）：\n");
+        sb.append("- 资金基线约为 ").append(round2(valueOrZero(account.getStartingAsset()))).append("。\n");
+        sb.append("- 当前现金余额约为 ").append(round2(valueOrZero(account.getCashBalance()))).append("。\n\n");
+
+        sb.append("以下是结构化输入：\n");
         sb.append(writeJson(buildRunInput(account, snapshots, news)));
         sb.append("\n\n请直接输出 JSON。\n");
         return sb.toString();
@@ -1195,7 +1234,12 @@ public class SimService {
     }
 
     private String safeMessage(Exception exception) {
-        return exception == null || exception.getMessage() == null ? "unknown" : exception.getMessage();
+        return safeMessage(exception == null ? null : exception.getMessage());
+    }
+
+    private String safeMessage(String message) {
+        String text = message == null ? "" : message.trim();
+        return text.isEmpty() ? "unknown" : text;
     }
 
     private String trim(String value) {
