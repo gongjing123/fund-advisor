@@ -2,11 +2,13 @@ package com.fundadvisor.market.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fundadvisor.config.AppProperties;
 import com.fundadvisor.market.dto.DailyValuePoint;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -25,12 +27,14 @@ public class UsMarketService {
     private static final ZoneId NEW_YORK_ZONE = ZoneId.of("America/New_York");
     private final WebClient webClient;
     private final ObjectMapper objectMapper;
+    private final AppProperties appProperties;
 
-    public UsMarketService(ObjectMapper objectMapper) {
+    public UsMarketService(ObjectMapper objectMapper, AppProperties appProperties) {
         this.webClient = WebClient.builder()
                 .codecs(c -> c.defaultCodecs().maxInMemorySize(5 * 1024 * 1024))
                 .build();
         this.objectMapper = objectMapper;
+        this.appProperties = appProperties;
     }
 
     /**
@@ -38,11 +42,12 @@ public class UsMarketService {
      */
     public String resolveName(String code) {
         try {
-            String url = "https://query1.finance.yahoo.com/v8/finance/chart/" + code.toUpperCase()
+            String url = appProperties.getUsMarketUrl().replace("{code}", code.toUpperCase())
                     + "?range=1d&interval=1d";
             String body = webClient.get().uri(url)
                     .header("User-Agent", "Mozilla/5.0")
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(8));
             if (body == null) return null;
             JsonNode root = objectMapper.readTree(body);
@@ -64,11 +69,12 @@ public class UsMarketService {
             return values;
         }
         try {
-            String url = "https://query1.finance.yahoo.com/v8/finance/chart/" + upperCode
+            String url = appProperties.getUsMarketUrl().replace("{code}", upperCode)
                     + "?range=1y&interval=1d";
             String body = webClient.get().uri(url)
                     .header("User-Agent", "Mozilla/5.0")
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(10));
             if (body == null) {
                 return values;
@@ -87,8 +93,12 @@ public class UsMarketService {
                 if (priceNode == null || priceNode.isNull() || tsNode == null || !tsNode.isNumber()) {
                     continue;
                 }
+                double priceValue = priceNode.asDouble();
+                if (Double.isNaN(priceValue) || Double.isInfinite(priceValue)) {
+                    continue;
+                }
                 LocalDate date = Instant.ofEpochSecond(tsNode.asLong()).atZone(NEW_YORK_ZONE).toLocalDate();
-                values.add(new DailyValuePoint(date, priceNode.asDouble()));
+                values.add(new DailyValuePoint(date, priceValue));
             }
         } catch (Exception e) {
             log.warn("Failed to get US ETF daily series for code={}", code, e);
@@ -111,11 +121,12 @@ public class UsMarketService {
         snapshot.put("updated_at", LocalDateTime.now());
 
         try {
-            String url = "https://query1.finance.yahoo.com/v8/finance/chart/" + upperCode
+            String url = appProperties.getUsMarketUrl().replace("{code}", upperCode)
                     + "?range=1y&interval=1d";
             String body = webClient.get().uri(url)
                     .header("User-Agent", "Mozilla/5.0")
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(10));
             if (body == null) {
                 fillDefaults(snapshot, resolvedName, upperCode);

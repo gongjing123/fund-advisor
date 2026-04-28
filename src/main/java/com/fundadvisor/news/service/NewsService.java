@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -100,10 +101,11 @@ public class NewsService {
         }
         List<NewsItem> items = new ArrayList<NewsItem>();
         try {
-            String url = "https://www.cls.cn/nodeapi/telegraphList";
+            String url = appProperties.getNewsClsUrl();
             String body = webClient.get().uri(url)
                     .header("User-Agent", "Mozilla/5.0")
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(20));
             if (body == null) {
                 cacheNewsItems("market", items, MARKET_NEWS_CACHE_TTL_MS);
@@ -240,11 +242,12 @@ public class NewsService {
             requestBody.put("max_results", 3);
 
             String responseBody = webClient.post()
-                    .uri("https://api.tavily.com/search")
+                    .uri(appProperties.getNewsTavilyUrl())
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + apiKey)
                     .bodyValue(objectMapper.writeValueAsString(requestBody))
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(10));
 
             if (responseBody != null) {

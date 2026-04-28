@@ -9,11 +9,13 @@ import com.fundadvisor.market.dto.CnFundTrendResponse;
 import com.fundadvisor.market.dto.DailyLeaderItem;
 import com.fundadvisor.market.dto.DailyLeadersResponse;
 import com.fundadvisor.market.dto.DailyValuePoint;
+import com.fundadvisor.config.AppProperties;
 import com.fundadvisor.market.entity.CnFundEstimateSampleEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -38,6 +40,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Service
 public class CnMarketService {
@@ -57,10 +60,17 @@ public class CnMarketService {
     private final WebClient webClient;
     private final ObjectMapper objectMapper;
     private final CnFundEstimateSampleService sampleService;
+    private final AppProperties appProperties;
 
     private volatile Map<String, String> fundNameCache = null;
     private final Map<String, CachedEstimateRaw> estimateRawCache = new LinkedHashMap<String, CachedEstimateRaw>();
     private volatile CachedDailyLeaders cachedDailyLeaders = null;
+
+    // ── API 健康监控 ──
+    private final AtomicLong estimateApiSuccessCount = new AtomicLong(0);
+    private final AtomicLong estimateApiFailCount = new AtomicLong(0);
+    private volatile long estimateApiLastFailTimeMs = 0L;
+    private static final long HEALTH_WINDOW_MS = Duration.ofMinutes(10).toMillis();
 
     private static final class CachedDailyLeaders {
         private final List<DailyLeaderItem> items;
@@ -106,12 +116,14 @@ public class CnMarketService {
         }
     }
 
-    public CnMarketService(ObjectMapper objectMapper, CnFundEstimateSampleService sampleService) {
+    public CnMarketService(ObjectMapper objectMapper, CnFundEstimateSampleService sampleService,
+                            AppProperties appProperties) {
         this.webClient = WebClient.builder()
                 .codecs(c -> c.defaultCodecs().maxInMemorySize(10 * 1024 * 1024))
                 .build();
         this.objectMapper = objectMapper;
         this.sampleService = sampleService;
+        this.appProperties = appProperties;
     }
 
     private static String decodeStrict(byte[] bytes, Charset charset) throws CharacterCodingException {
@@ -122,7 +134,7 @@ public class CnMarketService {
                 .toString();
     }
 
-    private static String readUrlAsString(String url, int timeoutMs, String userAgent, Charset... charsets) {
+    private static String readUrlAsString(String url, int timeoutMs, String userAgent, String referer, Charset... charsets) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
@@ -132,7 +144,9 @@ public class CnMarketService {
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("Accept", "*/*");
             conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-            conn.setRequestProperty("Referer", "https://fund.eastmoney.com/");
+            if (referer != null && !referer.isEmpty()) {
+                conn.setRequestProperty("Referer", referer);
+            }
             if (userAgent != null && !userAgent.isEmpty()) {
                 conn.setRequestProperty("User-Agent", userAgent);
             }
@@ -202,7 +216,7 @@ public class CnMarketService {
     }
 
     public String readFundCodeSearchScript() {
-        return readUrlAsString("https://fund.eastmoney.com/js/fundcode_search.js", 12_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+        return readUrlAsString(appProperties.getCnFundCodeSearchUrl(), 12_000, "Mozilla/5.0", appProperties.getCnFundReferer(), StandardCharsets.UTF_8, Charset.forName("GB18030"));
     }
 
     public List<String> parseFundCodesFromScript(String script) {
@@ -286,8 +300,8 @@ public class CnMarketService {
     }
 
     private Map<String, String> loadFundNameMap() {
-        String url = "https://fund.eastmoney.com/js/fundcode_search.js";
-        String body = readUrlAsString(url, 10_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+        String url = appProperties.getCnFundCodeSearchUrl();
+        String body = readUrlAsString(url, 10_000, "Mozilla/5.0", appProperties.getCnFundReferer(), StandardCharsets.UTF_8, Charset.forName("GB18030"));
         body = normalizeUtf8Bom(body);
 
         Map<String, String> map = new LinkedHashMap<String, String>();
@@ -345,10 +359,10 @@ public class CnMarketService {
     }
 
     private List<HistoryPoint> getCnFundHistorySeries(String code) {
-        String url = "https://fund.eastmoney.com/pingzhongdata/" + code + ".js?v=" + System.currentTimeMillis();
+        String url = appProperties.getCnFundHistoryUrl().replace("{code}", code) + "?v=" + System.currentTimeMillis();
         List<HistoryPoint> values = new ArrayList<HistoryPoint>();
         try {
-            String body = readUrlAsString(url, 10_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+            String body = readUrlAsString(url, 10_000, "Mozilla/5.0", appProperties.getCnFundReferer(), StandardCharsets.UTF_8, Charset.forName("GB18030"));
             body = normalizeUtf8Bom(body);
             if (body == null || body.isEmpty()) return values;
 
@@ -468,7 +482,7 @@ public class CnMarketService {
         List<DailyLeaderItem> items = new ArrayList<DailyLeaderItem>();
 
         // 从 fundcode_search.js 获取所有基金代码列表
-        String script = readUrlAsString("https://fund.eastmoney.com/js/fundcode_search.js", 12_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+        String script = readUrlAsString(appProperties.getCnFundCodeSearchUrl(), 12_000, "Mozilla/5.0", appProperties.getCnFundReferer(), StandardCharsets.UTF_8, Charset.forName("GB18030"));
         script = normalizeUtf8Bom(script);
         if (script == null || script.isEmpty()) {
             return items;
@@ -569,13 +583,14 @@ public class CnMarketService {
 
     private List<DailyLeaderItem> fetchEtfLeadersByBoard(String boardCode, String assetTag) {
         List<DailyLeaderItem> items = new ArrayList<DailyLeaderItem>();
-        String url = "https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=" + FUND_RANK_SOURCE_LIMIT
+        String url = appProperties.getCnFundRankUrl() + "?pn=1&pz=" + FUND_RANK_SOURCE_LIMIT
                 + "&po=1&np=1&fltt=2&invt=2&fid=f3&fs=" + boardCode
                 + "&fields=f2,f3,f12,f14";
         try {
             String body = webClient.get().uri(url)
                     .header("User-Agent", "Mozilla/5.0")
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(10));
             if (body == null || body.isEmpty()) {
                 return items;
@@ -691,8 +706,8 @@ public class CnMarketService {
         response.setLastNav(resolveLastNav(raw, latestHistory));
         response.setEstimateTime(raw == null ? null : safeTrim(raw.getGztime()));
         response.setEstimateNav(raw == null ? null : round4Nullable(safeDouble(raw.getGsz())));
-        // Do not show "intraday change" when we don't have persisted intraday sampling points.
-        response.setEstimateChangePct((intradaySamples != null && !intradaySamples.isEmpty()) ? safeDouble(raw == null ? null : raw.getGszzl()) : null);
+        // 有估值即可展示涨跌参考
+        response.setEstimateChangePct(safeDouble(raw == null ? null : raw.getGszzl()));
         response.setMarketStatus(resolveMarketStatus(response.getTradeDate()));
         response.setIntradayAvailable(!intradayPoints.isEmpty());
         // Count persisted sampling points (exclude possible single live estimate point)
@@ -712,9 +727,10 @@ public class CnMarketService {
         if (cached != null) {
             return cached.value;
         }
-        String url = "https://fundgz.1234567.com.cn/js/" + cleaned + ".js";
-        String body = readUrlAsString(url, 8_000, "Mozilla/5.0", StandardCharsets.UTF_8, Charset.forName("GB18030"));
+        String url = appProperties.getCnFundEstimateUrl().replace("{code}", cleaned);
+        String body = readUrlAsString(url, 8_000, "Mozilla/5.0", appProperties.getCnFundReferer(), StandardCharsets.UTF_8, Charset.forName("GB18030"));
         if (body == null) {
+            recordEstimateApiFailure();
             writeEstimateRawCache(cleaned, null);
             return null;
         }
@@ -723,17 +739,50 @@ public class CnMarketService {
             int start = body.indexOf('{');
             int end = body.lastIndexOf('}');
             if (start < 0 || end < 0) {
+                recordEstimateApiFailure();
                 writeEstimateRawCache(cleaned, null);
                 return null;
             }
             CnFundEstimateRaw raw = objectMapper.readValue(body.substring(start, end + 1), CnFundEstimateRaw.class);
+            estimateApiSuccessCount.incrementAndGet();
             writeEstimateRawCache(cleaned, raw);
             return raw;
         } catch (Exception e) {
             log.warn("Failed to get CN fund estimate raw for code={}", cleaned, e);
+            recordEstimateApiFailure();
             writeEstimateRawCache(cleaned, null);
             return null;
         }
+    }
+
+    private void recordEstimateApiFailure() {
+        estimateApiFailCount.incrementAndGet();
+        estimateApiLastFailTimeMs = System.currentTimeMillis();
+    }
+
+    /**
+     * 获取 fundgz 估值 API 健康状态。
+     * 返回值："healthy" / "degraded" / "unavailable"
+     */
+    public String getEstimateApiHealth() {
+        long now = System.currentTimeMillis();
+        long recentFails = 0;
+        // 简易滑动窗口：统计最近 HEALTH_WINDOW_MS 内的失败次数
+        if (estimateApiLastFailTimeMs > 0 && (now - estimateApiLastFailTimeMs) < HEALTH_WINDOW_MS) {
+            recentFails = estimateApiFailCount.get();
+        }
+        long total = estimateApiSuccessCount.get() + estimateApiFailCount.get();
+        if (total == 0) {
+            return "healthy";
+        }
+        double failRate = (double) estimateApiFailCount.get() / total;
+        if (recentFails == 0 && failRate < 0.3) {
+            return "healthy";
+        }
+        if (failRate < 0.7) {
+            return "degraded";
+        }
+        return "unavailable";
     }
 
     private synchronized CachedEstimateRaw readEstimateRawCache(String code) {
@@ -757,15 +806,67 @@ public class CnMarketService {
      */
     public Map<String, Double> getCnEtfSpot(String code) {
         Map<String, Double> result = new LinkedHashMap<String, Double>();
-        JsonNode data = fetchCnEtfQuoteData(code, "f43,f170");
-        if (data == null) {
-            return result;
-        }
+        try {
+            JsonNode data = fetchCnEtfQuoteData(code, "f43,f170");
+            if (data == null) {
+                return result;
+            }
 
-        Double price = safeDouble(data.path("f43").asText(""));
-        Double changePct = safeDouble(data.path("f170").asText(""));
-        if (price != null) result.put("price", price / 1000.0);
-        if (changePct != null) result.put("changePct", changePct / 100.0);
+            Double price = safeDouble(data.path("f43").asText(""));
+            Double changePct = safeDouble(data.path("f170").asText(""));
+            if (price != null) result.put("price", price / 1000.0);
+            if (changePct != null) result.put("changePct", changePct / 100.0);
+        } catch (Exception e) {
+            log.warn("Failed to get CN ETF spot for code={}", code, e);
+        }
+        return result;
+    }
+
+    /**
+     * 通过 Sina API 获取 CN 场内基金（LOF等）实时行情。
+     * push2 在收盘后返回空时，Sina 仍可返回当日收盘数据。
+     * 返回 {"price": 当前价, "changePct": 涨跌幅, "prevClose": 昨收}
+     */
+    private Map<String, Double> fetchSinaCnFundQuote(String code) {
+        Map<String, Double> result = new LinkedHashMap<String, Double>();
+        String prefix = "sz" + code;
+        try {
+            String url = "https://hq.sinajs.cn/list=" + prefix;
+            String body = webClient.get().uri(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .header("Referer", "https://finance.sina.com.cn/")
+                    .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
+                    .block(Duration.ofSeconds(8));
+            if (body == null || body.isEmpty()) {
+                return result;
+            }
+            // 格式: var hq_str_sz161226="名称,今开,昨收,当前价,最高,最低,..."
+            int qStart = body.indexOf("\"");
+            int qEnd = body.lastIndexOf("\"");
+            if (qStart < 0 || qEnd <= qStart) {
+                return result;
+            }
+            String content = body.substring(qStart + 1, qEnd);
+            if (content.isEmpty()) {
+                return result;
+            }
+            String[] parts = content.split(",");
+            if (parts.length < 4) {
+                return result;
+            }
+            double prevClose = Double.parseDouble(parts[2]);  // 昨收
+            double current = Double.parseDouble(parts[3]);     // 当前价/收盘价
+            if (prevClose <= 0 || current <= 0) {
+                return result;
+            }
+            double changePct = Math.round((current / prevClose - 1.0) * 10000.0) / 100.0;
+            result.put("price", current);
+            result.put("changePct", changePct);
+            result.put("prevClose", prevClose);
+        } catch (Exception e) {
+            log.warn("Failed to get Sina quote for code={}", code, e);
+        }
         return result;
     }
 
@@ -778,12 +879,13 @@ public class CnMarketService {
     }
 
     private JsonNode fetchCnEtfQuoteDataBySecid(String secid, String fields) {
-        String url = "https://push2.eastmoney.com/api/qt/stock/get?secid=" + secid
+        String url = appProperties.getCnQuoteUrl() + "?secid=" + secid
                 + "&fields=" + fields + "&ut=fa5fd1943c7b386f172d6893dbbd1";
         try {
             String body = webClient.get().uri(url)
                     .header("User-Agent", "Mozilla/5.0")
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(8));
             if (body == null) {
                 return null;
@@ -820,7 +922,7 @@ public class CnMarketService {
     }
 
     private List<DailyValuePoint> fetchEtfKlineSeries(String secid) {
-        String url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=" + secid
+        String url = appProperties.getCnKlineUrl() + "?secid=" + secid
                 + "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=1&end=20500101&lmt=300"
                 + "&ut=fa5fd1943c7b386f172d6893dbbd1";
         List<DailyValuePoint> values = new ArrayList<DailyValuePoint>();
@@ -828,6 +930,7 @@ public class CnMarketService {
             String body = webClient.get().uri(url)
                     .header("User-Agent", "Mozilla/5.0")
                     .retrieve().bodyToMono(String.class)
+                    .onErrorResume(e -> Mono.empty())
                     .block(Duration.ofSeconds(10));
             if (body == null) return values;
             JsonNode root = objectMapper.readTree(body);
@@ -901,15 +1004,21 @@ public class CnMarketService {
             HistoryPoint latestHistory = historySeries.isEmpty() ? null : historySeries.get(historySeries.size() - 1);
             CnFundEstimateRaw raw = getCnFundEstimateRaw(code);
             List<CnFundEstimateSampleEntity> intradaySamples = resolveIntradaySamples(code, raw);
-            // Intraday trend requires persisted sampling points; single live estimate is not enough.
             boolean hasIntradayTrend = intradaySamples != null && !intradaySamples.isEmpty();
             Double lastNav = resolveLastNav(raw, latestHistory);
             Double estimateNav = raw == null ? null : safeDouble(raw.getGsz());
             Double estimateChange = raw == null ? null : safeDouble(raw.getGszzl());
             boolean estimateChangeAvailable = estimateChange != null;
-            boolean estimateChangeUsable = estimateChangeAvailable && hasIntradayTrend;
+            // 有估值数据即可展示涨跌；盘中趋势采样仅影响走势曲线，不限制涨跌显示
+            boolean estimateChangeUsable = estimateChangeAvailable;
             String lastNavDate = resolveLastNavDate(raw, latestHistory);
             Double lastNavChangePct = calcLatestHistoryChangePct(historySeries);
+
+            // 诊断日志
+            log.info("CN fund snapshot debug: code={}, historySize={}, latestHistoryNav={}, rawEstimateNav={}, lastNav={}, lastNavChangePct={}",
+                    code, historySeries.size(),
+                    latestHistory == null ? "null" : latestHistory.getValue(),
+                    estimateNav, lastNav, lastNavChangePct);
 
             if (estimateNav != null) {
                 snapshot.put("latest_price_or_nav", round4Nullable(estimateNav));
@@ -926,32 +1035,90 @@ public class CnMarketService {
                 snapshot.put("reference_date", safeTrim(raw.getGztime()));
                 snapshot.put("possibly_delayed", Boolean.FALSE);
                 snapshot.put("pricing_usable_for_trade", Boolean.TRUE);
-            } else if (lastNav != null) {
-                snapshot.put("latest_price_or_nav", round4Nullable(lastNav));
-                snapshot.put("day_change_pct", null);
-                snapshot.put("data_source", "eastmoney_fund");
-                snapshot.put("value_type", "official_nav");
-                snapshot.put("change_type", "none");
-                snapshot.put("display_value_label", "上一净值");
-                snapshot.put("display_change_label", "暂无当日涨跌");
-                snapshot.put("data_source_label", "基金历史净值");
-                snapshot.put("data_disclaimer", "当前仅获取到基金最近一次已披露净值，未获取到盘中估值，因此不展示今日涨跌参考。");
-                snapshot.put("reference_date", lastNavDate);
-                snapshot.put("possibly_delayed", Boolean.FALSE);
-                snapshot.put("pricing_usable_for_trade", Boolean.FALSE);
             } else {
-                snapshot.put("latest_price_or_nav", null);
-                snapshot.put("day_change_pct", null);
-                snapshot.put("data_source", "fallback");
-                snapshot.put("value_type", "fallback_cost");
-                snapshot.put("change_type", "none");
-                snapshot.put("display_value_label", "兜底成本");
-                snapshot.put("display_change_label", "暂无当日涨跌");
-                snapshot.put("data_source_label", "系统兜底");
-                snapshot.put("data_disclaimer", "当前未获取到基金估值或官方净值，页面只能使用兜底显示值，不代表真实行情。");
-                snapshot.put("reference_date", null);
-                snapshot.put("possibly_delayed", Boolean.FALSE);
-                snapshot.put("pricing_usable_for_trade", Boolean.FALSE);
+                // fundgz 无估值（LOF/QDII等），尝试 push2 场内实时行情
+                Map<String, Double> spot = getCnEtfSpot(code);
+                Double spotPrice = spot.get("price");
+                Double spotChangePct = spot.get("changePct");
+                if (spotPrice != null && spotPrice > 0d) {
+                    snapshot.put("latest_price_or_nav", round4Nullable(spotPrice));
+                    snapshot.put("day_change_pct", spotChangePct);
+                    snapshot.put("data_source", "eastmoney_push2_fund");
+                    snapshot.put("value_type", "realtime_price");
+                    snapshot.put("change_type", spotChangePct != null ? "market_change" : "none");
+                    snapshot.put("display_value_label", "场内实时价");
+                    snapshot.put("display_change_label", spotChangePct != null ? "实时涨跌" : "暂无当日涨跌");
+                    snapshot.put("data_source_label", "东方财富场内行情");
+                    snapshot.put("data_disclaimer", "该基金无第三方盘中估值，当前展示场内实时交易价格（如有），仅供参考。");
+                    snapshot.put("reference_date", null);
+                    snapshot.put("possibly_delayed", Boolean.FALSE);
+                    snapshot.put("pricing_usable_for_trade", Boolean.TRUE);
+                } else {
+                    // push2 也无数据（收盘后等），尝试 Sina 场内行情（收盘后仍可用）
+                    Map<String, Double> sinaSpot = fetchSinaCnFundQuote(code);
+                    Double sinaPrice = sinaSpot.get("price");
+                    Double sinaChangePct = sinaSpot.get("changePct");
+                    if (sinaPrice != null && sinaPrice > 0d) {
+                        snapshot.put("latest_price_or_nav", round4Nullable(sinaPrice));
+                        snapshot.put("day_change_pct", sinaChangePct);
+                        snapshot.put("data_source", "sina_fund_quote");
+                        snapshot.put("value_type", "realtime_price");
+                        snapshot.put("change_type", sinaChangePct != null ? "market_change" : "none");
+                        snapshot.put("display_value_label", "场内实时价");
+                        snapshot.put("display_change_label", sinaChangePct != null ? "当日涨跌" : "暂无当日涨跌");
+                        snapshot.put("data_source_label", "新浪场内行情");
+                        snapshot.put("data_disclaimer", "该基金无第三方盘中估值，当前展示场内交易价格（如有），仅供参考。");
+                        snapshot.put("reference_date", null);
+                        snapshot.put("possibly_delayed", Boolean.FALSE);
+                        snapshot.put("pricing_usable_for_trade", Boolean.TRUE);
+                    } else {
+                        // Sina 也无数据，尝试 K 线获取今日收盘价
+                        Double[] klineClose = fetchLatestKlineClose(code);
+                        if (klineClose != null) {
+                            snapshot.put("latest_price_or_nav", round4Nullable(klineClose[0]));
+                            snapshot.put("day_change_pct", klineClose[1]);
+                            snapshot.put("data_source", "eastmoney_kline_fund");
+                            snapshot.put("value_type", "official_nav");
+                            snapshot.put("change_type", "market_change");
+                            snapshot.put("display_value_label", "最新净值");
+                            snapshot.put("display_change_label", "当日涨跌");
+                            snapshot.put("data_source_label", "东方财富K线");
+                            snapshot.put("data_disclaimer", "该基金无第三方盘中估值，当前展示最近可用收盘净值及涨跌，仅供参考。");
+                            snapshot.put("reference_date", null);
+                            snapshot.put("possibly_delayed", Boolean.TRUE);
+                            snapshot.put("pricing_usable_for_trade", Boolean.FALSE);
+                        } else if (lastNav != null) {
+                            snapshot.put("latest_price_or_nav", round4Nullable(lastNav));
+                            // 使用历史净值变化作为当日涨跌参考（LOF/QDII 场外无估值时）
+                            snapshot.put("day_change_pct", lastNavChangePct);
+                            snapshot.put("data_source", "eastmoney_fund");
+                            snapshot.put("value_type", "official_nav");
+                            snapshot.put("change_type", lastNavChangePct != null ? "market_change" : "none");
+                            snapshot.put("display_value_label", "最新净值");
+                            snapshot.put("display_change_label", lastNavChangePct != null ? "当日涨跌" : "暂无当日涨跌");
+                            snapshot.put("data_source_label", "基金历史净值");
+                            snapshot.put("data_disclaimer", lastNavChangePct != null
+                                    ? "当前展示的是基金最近已披露净值及涨跌，仅供参考；正式净值以基金公司披露为准。"
+                                    : "当前仅获取到基金最近一次已披露净值，未获取到盘中估值，因此不展示今日涨跌参考。");
+                            snapshot.put("reference_date", lastNavDate);
+                            snapshot.put("possibly_delayed", Boolean.FALSE);
+                            snapshot.put("pricing_usable_for_trade", lastNavChangePct != null);
+                        } else {
+                            snapshot.put("latest_price_or_nav", null);
+                            snapshot.put("day_change_pct", null);
+                            snapshot.put("data_source", "fallback");
+                            snapshot.put("value_type", "fallback_cost");
+                            snapshot.put("change_type", "none");
+                            snapshot.put("display_value_label", "兜底成本");
+                            snapshot.put("display_change_label", "暂无当日涨跌");
+                            snapshot.put("data_source_label", "系统兜底");
+                            snapshot.put("data_disclaimer", "当前未获取到基金估值或官方净值，页面只能使用兜底显示值，不代表真实行情。");
+                            snapshot.put("reference_date", null);
+                            snapshot.put("possibly_delayed", Boolean.FALSE);
+                            snapshot.put("pricing_usable_for_trade", Boolean.FALSE);
+                        }
+                    }
+                }
             }
 
             List<Double> returnSeries = buildHistoryReturnSeries(historySeries, raw);
@@ -975,6 +1142,29 @@ public class CnMarketService {
         result.put("return_6m", calcReturn(values, 126));
         result.put("return_1y", calcReturn(values, 252));
         return result;
+    }
+
+    /**
+     * 从 K 线数据获取最新收盘价和当日涨跌幅。
+     * 用于 fundgz 和 push2 都无数据时的兜底（如 LOF/QDII 收盘后）。
+     * 返回 [latestClose, dayChangePct]，获取失败返回 null。
+     */
+    private Double[] fetchLatestKlineClose(String code) {
+        List<DailyValuePoint> values = fetchEtfKlineSeries("0." + code);
+        if (values.isEmpty()) {
+            values = fetchEtfKlineSeries("1." + code);
+        }
+        if (values.size() < 2) {
+            return null;
+        }
+        DailyValuePoint latest = values.get(values.size() - 1);
+        DailyValuePoint prev = values.get(values.size() - 2);
+        if (latest.getValue() == null || prev.getValue() == null || prev.getValue() == 0d) {
+            return null;
+        }
+        double close = latest.getValue();
+        double changePct = Math.round((close / prev.getValue() - 1.0) * 10000.0) / 100.0;
+        return new Double[]{close, changePct};
     }
 
     private List<CnFundEstimateSampleEntity> resolveIntradaySamples(String code, CnFundEstimateRaw raw) {

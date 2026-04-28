@@ -299,7 +299,13 @@ public class AdviceService {
     private DailyAdviceResult convertLlmResult(Map<String, Object> llmMap) {
         DailyAdviceResult result = new DailyAdviceResult();
 
-        List<Map<String, Object>> holdingList = (List<Map<String, Object>>) llmMap.get("holding_advice");
+        Object holdingObj = llmMap.get("holding_advice");
+        List<Map<String, Object>> holdingList = null;
+        if (holdingObj instanceof List<?>) {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> casted = (List<Map<String, Object>>) holdingObj;
+            holdingList = casted;
+        }
         if (holdingList != null) {
             List<HoldingAdviceItem> items = new ArrayList<HoldingAdviceItem>();
             for (Map<String, Object> m : holdingList) {
@@ -325,7 +331,13 @@ public class AdviceService {
             result.setHoldingAdvice(items);
         }
 
-        List<Map<String, Object>> newList = (List<Map<String, Object>>) llmMap.get("new_position_advice");
+        Object newObj = llmMap.get("new_position_advice");
+        List<Map<String, Object>> newList = null;
+        if (newObj instanceof List<?>) {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> casted = (List<Map<String, Object>>) newObj;
+            newList = casted;
+        }
         if (newList != null) {
             List<NewPositionAdviceItem> items = new ArrayList<NewPositionAdviceItem>();
             for (Map<String, Object> m : newList) {

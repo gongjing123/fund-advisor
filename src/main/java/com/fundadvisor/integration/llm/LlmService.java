@@ -216,7 +216,7 @@ public class LlmService {
     }
 
     private String callAnthropic(String prompt) {
-        String url = "https://api.anthropic.com/v1/messages";
+        String url = appProperties.getAnthropicBaseUrl();
 
         Map<String, Object> message = new LinkedHashMap<String, Object>();
         message.put("role", "user");

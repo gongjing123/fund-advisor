@@ -197,6 +197,32 @@
     return getSnapshotField(snapshot, 'data_disclaimer', 'dataDisclaimer') || '';
   }
 
+  function getSnapshotDataQuality(snapshot) {
+    return getSnapshotField(snapshot, 'data_quality', 'dataQuality') || '';
+  }
+
+  function getDataQualityLabel(quality) {
+    switch (quality) {
+      case 'realtime': return '实时行情';
+      case 'estimate_reliable': return '估值可靠';
+      case 'estimate_single': return '估值参考';
+      case 'stale': return '历史净值';
+      case 'fallback': return '兜底值';
+      default: return '';
+    }
+  }
+
+  function getDataQualityColor(quality) {
+    switch (quality) {
+      case 'realtime': return '#16a34a';
+      case 'estimate_reliable': return '#2563eb';
+      case 'estimate_single': return '#d97706';
+      case 'stale': return '#9ca3af';
+      case 'fallback': return '#dc2626';
+      default: return '#9ca3af';
+    }
+  }
+
   function getSnapshotReferenceDate(snapshot) {
     return getSnapshotField(snapshot, 'reference_date', 'referenceDate') || '';
   }
@@ -290,6 +316,13 @@
     var updatedAt = getSnapshotField(snapshot, 'updated_at', 'updatedAt');
     if (updatedAt) parts.push('更新 ' + fmtDateTime(updatedAt));
     return parts.join(' / ') || '-';
+  }
+
+  function renderDataQualityBadge(quality) {
+    if (!quality) return '';
+    var label = getDataQualityLabel(quality);
+    var color = getDataQualityColor(quality);
+    return '<span style="display:inline-block;padding:1px 6px;border-radius:3px;font-size:11px;color:#fff;background:' + esc(color) + ';vertical-align:middle;margin-left:4px;">' + esc(label) + '</span>';
   }
 
   function renderSemanticPill(text, tone) {
@@ -1406,7 +1439,7 @@
         '<div class="trend-info-card"><div class="muted">总浮盈亏</div><div class="strong ' + esc(colorClassForNumber(pnl)) + '">' + esc(fmtSignedNum(pnl, 2)) + '</div></div>' +
         '<div class="trend-info-card"><div class="muted">持仓收益率</div><div class="strong ' + esc(colorClassForNumber(returnPct)) + '">' + esc(fmtSignedPct(returnPct)) + '</div></div>' +
         '<div class="trend-info-card"><div class="muted">当日收益参考</div><div class="strong ' + esc(colorClassForNumber(snapshot && snapshot.day_profit)) + '">' + esc(fmtSignedNum(snapshot && snapshot.day_profit, 2)) + '</div><div class="muted">' + esc(getSnapshotProfitMetaText(snapshot)) + '</div></div>' +
-        '<div class="trend-info-card"><div class="muted">数据来源</div><div class="strong">' + esc(getSnapshotDataSourceLabel(snapshot)) + '</div><div class="muted">' + esc(snapshotSourceMetaText || '-') + '</div></div>' +
+        '<div class="trend-info-card"><div class="muted">数据来源</div><div class="strong">' + esc(getSnapshotDataSourceLabel(snapshot)) + ' ' + renderDataQualityBadge(getSnapshotDataQuality(snapshot)) + '</div><div class="muted">' + esc(snapshotSourceMetaText || '-') + '</div></div>' +
         '</div>' +
         (snapshot ? '<div class="muted modal-section-note">' + renderSnapshotSemanticPills(snapshot) + (snapshotDataDisclaimer ? '<span class="trend-disclaimer-text">' + esc(snapshotDataDisclaimer) + '</span>' : '') + '</div>' : '') +
         '</div>';
@@ -2133,7 +2166,7 @@
         '<td class="num">' + esc(fmtNum(liveAmount, 2)) + '</td>' +
         '<td class="num ' + esc(colorClassForNumber(positionPnl)) + '">' + esc(fmtNum(positionPnl, 2)) + '</td>' +
         '<td class="num ' + esc(colorClassForNumber(positionReturnPct)) + '">' + esc(fmtPct(positionReturnPct)) + '</td>' +
-        '<td><div>' + esc(getSnapshotDataSourceLabel(snapshot)) + '</div><div class="muted">' + esc(getSnapshotSourceMetaText(snapshot)) + '</div><div class="semantic-pill-row">' + renderSnapshotSemanticPills(snapshot) + '</div></td>' +
+        '<td><div>' + esc(getSnapshotDataSourceLabel(snapshot)) + ' ' + renderDataQualityBadge(getSnapshotDataQuality(snapshot)) + '</div><div class="muted">' + esc(getSnapshotSourceMetaText(snapshot)) + '</div><div class="semantic-pill-row">' + renderSnapshotSemanticPills(snapshot) + '</div></td>' +
         '<td><div>' + esc(p.last_buy_date || '-') + '</div><div class="muted">' + esc(p.notes || '-') + '</div></td>' +
         '<td class="actions-cell">' +
         trendButton +

@@ -95,7 +95,7 @@ class MarketSnapshotServiceTest {
         assertThat(item.getLastNavChangePct()).isCloseTo(-1.23d, org.assertj.core.data.Offset.offset(0.0001d));
         assertThat(item.getDisplayChangeLabel()).isEqualTo("暂无当日涨跌");
         assertThat(item.getDayChangePct()).isNull();
-        assertThat(item.getDayProfit()).isNull();
+        assertThat(item.getDayProfit()).isCloseTo(5d, org.assertj.core.data.Offset.offset(0.0001d));
     }
 
     @Test
@@ -243,6 +243,28 @@ class MarketSnapshotServiceTest {
         assertThat(secondSnapshot.getAvgCost()).isEqualTo(9d);
 
         verify(cnMarketService, times(1)).getMarketSnapshot("cn_fund", "000001", "Fund-A");
+    }
+
+    @Test
+    void buildSnapshotForUsEtfShouldHideDayProfitWhenDayChangeIsNegativeHundred() {
+        StubCnMarketService cnMarketService = new StubCnMarketService();
+        StubUsMarketService usMarketService = new StubUsMarketService();
+        PositionEntity position = position("us_etf", "US", "SPY", "SPY", "USD", 10d, 100d);
+        Map<String, Object> marketData = new LinkedHashMap<String, Object>();
+        marketData.put("name", "SPY");
+        marketData.put("latest_price_or_nav", 1d);
+        marketData.put("day_change_pct", -100d);
+        marketData.put("value_type", "latest_price");
+        marketData.put("change_type", "market_change");
+        marketData.put("pricing_usable_for_trade", Boolean.TRUE);
+        usMarketService.snapshot = marketData;
+
+        MarketSnapshotService service = new MarketSnapshotService(mock(PositionMapper.class), cnMarketService, usMarketService, DIRECT_EXECUTOR);
+
+        SnapshotItem item = service.buildSnapshotForPosition(position);
+
+        assertThat(item.getDayChangePct()).isCloseTo(-100d, org.assertj.core.data.Offset.offset(0.0001d));
+        assertThat(item.getDayProfit()).isNull();
     }
 
     private Map<String, Object> cnFundSnapshot(Double estimateNav) {

@@ -254,6 +254,27 @@ class PositionTradeServiceTest {
     }
 
     @Test
+    void applyCloseShouldNotRoundUpUnitsBeyondCurrentPosition() {
+        UserEntity user = user(1L);
+        // simulate DB values with more than 4 decimals (e.g. legacy import)
+        PositionEntity position = position(99L, 1L, 10.00005d, 10d, 100d);
+        LocalDate tradeDate = LocalDate.of(2026, 3, 26);
+        PositionActionRequest request = request("CLOSE", null, 11d, tradeDate, null);
+
+        when(positionMapper.selectOne(any())).thenReturn(position);
+        when(positionTradeMapper.insert(any())).thenReturn(1);
+
+        PositionTradeResponse response = service.apply(user, 99L, request);
+
+        assertThat(response.getAction()).isEqualTo("CLOSE");
+        assertThat(response.getUnits()).isCloseTo(10.0d, within(0.00001d));
+
+        ArgumentCaptor<PositionTradeEntity> tradeCaptor = ArgumentCaptor.forClass(PositionTradeEntity.class);
+        verify(positionTradeMapper).insert(tradeCaptor.capture());
+        assertThat(tradeCaptor.getValue().getUnits()).isCloseTo(10.0d, within(0.00001d));
+    }
+
+    @Test
     void applyCloseShouldCreatePendingTradeWithoutChangingPosition() {
         UserEntity user = user(1L);
         PositionEntity position = position(99L, 1L, 10d, 10d, 100d);

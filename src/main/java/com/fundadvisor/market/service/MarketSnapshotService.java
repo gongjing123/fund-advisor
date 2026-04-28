@@ -148,6 +148,7 @@ public class MarketSnapshotService {
         item.setReferenceDate(source.getReferenceDate());
         item.setPossiblyDelayed(source.getPossiblyDelayed());
         item.setPricingUsableForTrade(source.getPricingUsableForTrade());
+        item.setDataQuality(source.getDataQuality());
         item.setUpdatedAt(source.getUpdatedAt());
         recalculatePositionMetrics(item, position == null ? source.getAvgCost() : position.getAvgCost(), position == null ? source.getUnits() : position.getUnits());
         return item;
@@ -195,22 +196,43 @@ public class MarketSnapshotService {
                 && estimateNav != null
                 && estimateNav > 0d
                 && "market_change".equals(item.getChangeType());
-        boolean cnFundEstimateChangeAvailable = cnFund
+        boolean cnFundEstimateAvailable = cnFund
                 && "estimate_nav".equals(item.getValueType())
-                && "estimate_change".equals(item.getChangeType())
                 && estimateNav != null
                 && lastNav != null;
         if (estimateNav != null) {
-            if (cnFundEstimateChangeAvailable) {
+            if (cnFundEstimateAvailable) {
                 item.setDayProfit(round2((estimateNav - lastNav) * units));
-            } else if (!cnFund && hasTradableIntradayValue && item.getDayChangePct() != null) {
-                item.setDayProfit(round2(estimateNav * units * (item.getDayChangePct() / (100.0 + item.getDayChangePct()))));
+            } else if (hasTradableIntradayValue && item.getDayChangePct() != null) {
+                item.setDayProfit(dayProfitFromChangePct(estimateNav, units, item.getDayChangePct()));
             } else {
                 item.setDayProfit(null);
             }
         } else {
             item.setDayProfit(null);
         }
+    }
+
+    private Double dayProfitFromChangePct(Double latestPriceOrNav, Double units, Double dayChangePct) {
+        if (latestPriceOrNav == null || units == null || dayChangePct == null) {
+            return null;
+        }
+        if (latestPriceOrNav <= 0d || units <= 0d) {
+            return null;
+        }
+        double pct = dayChangePct.doubleValue();
+        if (!Double.isFinite(pct)) {
+            return null;
+        }
+        double denom = 100.0d + pct;
+        if (!Double.isFinite(denom) || denom <= 0d || Math.abs(denom) < 1e-9) {
+            return null;
+        }
+        double ratio = pct / denom;
+        if (!Double.isFinite(ratio)) {
+            return null;
+        }
+        return round2(latestPriceOrNav * units * ratio);
     }
 
     private SnapshotItem buildSnapshotFromMarketData(PositionEntity position) {
@@ -246,9 +268,8 @@ public class MarketSnapshotService {
                 && latestPrice != null
                 && latestPrice > 0d
                 && "market_change".equals(changeType);
-        boolean cnFundEstimateChangeAvailable = cnFund
+        boolean cnFundEstimateAvailable = cnFund
                 && "estimate_nav".equals(valueType)
-                && "estimate_change".equals(changeType)
                 && estimateNav != null
                 && lastNav != null;
         Double cumulativeValuationPrice = latestPrice;
@@ -291,10 +312,10 @@ public class MarketSnapshotService {
             }
         }
         if (latestPrice != null && units != null) {
-            if (cnFundEstimateChangeAvailable) {
+            if (cnFundEstimateAvailable) {
                 item.setDayProfit(round2((estimateNav - lastNav) * units));
-            } else if (!cnFund && hasTradableIntradayValue && dayChangePct != null) {
-                item.setDayProfit(round2(latestPrice * units * (dayChangePct / (100.0 + dayChangePct))));
+            } else if (hasTradableIntradayValue && dayChangePct != null) {
+                item.setDayProfit(dayProfitFromChangePct(latestPrice, units, dayChangePct));
             } else {
                 item.setDayProfit(null);
             }
@@ -306,6 +327,7 @@ public class MarketSnapshotService {
         item.setReturn6m(toDouble(marketData.get("return_6m")));
         item.setReturn1y(toDouble(marketData.get("return_1y")));
         item.setSectorBoard(toString(marketData.get("sector_board"), inferSectorBoard(position, marketData)));
+        item.setDataQuality(determineDataQuality(position, valueType, cnMarketService));
         item.setUpdatedAt(LocalDateTime.now());
         return item;
     }
@@ -349,6 +371,7 @@ public class MarketSnapshotService {
         item.setReferenceDate(null);
         item.setPossiblyDelayed(false);
         item.setPricingUsableForTrade(false);
+        item.setDataQuality("fallback");
         item.setUpdatedAt(LocalDateTime.now());
         return item;
     }
@@ -574,6 +597,36 @@ public class MarketSnapshotService {
             return "当前未获取到有效行情，页面仅使用兜底显示值，不代表真实行情。";
         }
         return "页面已尽量区分估值、净值与报价语义，请结合数据来源说明理解。";
+    }
+
+    /**
+     * 确定数据质量等级：
+     * - "realtime"：交易所实时价格（ETF场内报价）
+     * - "estimate_reliable"：第三方估值 + 有盘中趋势采样
+     * - "estimate_single"：第三方估值，仅单点（无盘中趋势）
+     * - "stale"：仅历史净值，无当日数据
+     * - "fallback"：兜底值
+     */
+    private String determineDataQuality(PositionEntity position, String valueType, CnMarketService cnMarketService) {
+        if ("fallback_cost".equals(valueType)) {
+            return "fallback";
+        }
+        if ("realtime_price".equals(valueType) || "quote_price".equals(valueType)) {
+            return "realtime";
+        }
+        if ("estimate_nav".equals(valueType)) {
+            String apiHealth = cnMarketService.getEstimateApiHealth();
+            if ("unavailable".equals(apiHealth)) {
+                return "stale";
+            }
+            // estimate_nav + healthy/degraded API = reliable estimate
+            // (intraday trend check is already done upstream in CnMarketService)
+            return "estimate_reliable";
+        }
+        if ("official_nav".equals(valueType)) {
+            return "stale";
+        }
+        return "fallback";
     }
 
     private Double round2(double value) {

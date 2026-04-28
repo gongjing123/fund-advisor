@@ -174,7 +174,7 @@ public class BottomFishingService {
         }
         if (!isLlmConfigured()) {
             response.setRulesOnly(true);
-            response.setMessage("已按近期跌幅、连跌和利好新闻筛出候选，但当前未配置 AI；界面仅展示 AI 结论，因此不显示规则筛选候选");
+            response.setMessage("已按近期跌幅、连跌和利好新闻筛出候选（未配置 AI，仅展示规则筛选结果）");
             return;
         }
 
@@ -201,7 +201,7 @@ public class BottomFishingService {
 
             if (!applied) {
                 response.setRulesOnly(true);
-                response.setMessage("已完成规则筛选，但 AI 未返回有效评估；界面仅展示 AI 结论，因此不显示规则筛选候选");
+                response.setMessage("已完成规则筛选，但 AI 未返回有效评估，展示规则筛选结果");
                 return;
             }
 
@@ -216,7 +216,7 @@ public class BottomFishingService {
         } catch (Exception e) {
             log.warn("Failed to evaluate bottom candidates with AI", e);
             response.setRulesOnly(true);
-            response.setMessage("已完成规则筛选，AI 评估暂时不可用；界面仅展示 AI 结论，因此不显示规则筛选候选");
+            response.setMessage("已完成规则筛选，AI 评估暂时不可用，展示规则筛选结果");
         }
     }
 

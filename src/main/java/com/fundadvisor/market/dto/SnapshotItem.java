@@ -46,6 +46,7 @@ public class SnapshotItem {
     private String referenceDate;
     private Boolean possiblyDelayed;
     private Boolean pricingUsableForTrade;
+    private String dataQuality;
     private LocalDateTime updatedAt;
 
     public Long getPositionId() { return positionId; }
@@ -114,6 +115,8 @@ public class SnapshotItem {
     public void setPossiblyDelayed(Boolean possiblyDelayed) { this.possiblyDelayed = possiblyDelayed; }
     public Boolean getPricingUsableForTrade() { return pricingUsableForTrade; }
     public void setPricingUsableForTrade(Boolean pricingUsableForTrade) { this.pricingUsableForTrade = pricingUsableForTrade; }
+    public String getDataQuality() { return dataQuality; }
+    public void setDataQuality(String dataQuality) { this.dataQuality = dataQuality; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
 }

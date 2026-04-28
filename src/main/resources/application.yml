@@ -39,14 +39,42 @@ app:
 #  openai-model: claude-haiku-4-5
 #  openai-api-key: sk-pkPx0S4mH2ihuAKURNCobUHfl7BunrS3FuWbmug0jviqh9WB
 #  openai-base-url: https://newapi.zhx47.top
-  openai-api-key: sk-D6uX0hI9ROVBrNfiAWVXIx1iuMf8bwNU9j5BuIy4DiDPb0GP
-  openai-base-url: https://ai.huaibao.top
-#  openai-api-key: sk-34d167d1678115bf33eab2f6b1ba9c3a8cc716bf915c66a3f3d1cd9b7d2b329e
-#  openai-base-url: https://icoe.pp.ua
-  openai-model: gpt-5.2
+#  openai-api-key: sk-D6uX0hI9ROVBrNfiAWVXIx1iuMf8bwNU9j5BuIy4DiDPb0GP
+#  openai-base-url: https://ai.huaibao.top
+#  openai-api-key: your-proxy-access-key
+#  openai-base-url: http://localhost:3000
+#  openai-model: gpt-5.2
+  openai-api-key: your-api-key-3
+  openai-base-url: http://localhost:8317
+  openai-model: gpt-5.4
   anthropic-api-key: ""
   llm-timeout-seconds: 1800
   tavily-api-key: ${TAVILY_API_KEY:}
+
+  # ── 数据源 URL 配置 ──
+  # CN 基金实时估值（天天基金 fundgz）
+  cn-fund-estimate-url: https://fundgz.1234567.com.cn/js/{code}.js
+  # CN 基金历史净值（pingzhongdata）
+  cn-fund-history-url: https://fund.eastmoney.com/pingzhongdata/{code}.js
+  # CN 基金代码搜索
+  cn-fund-code-search-url: https://fund.eastmoney.com/js/fundcode_search.js
+  # CN 基金/ETF 实时行情
+  cn-quote-url: https://push2.eastmoney.com/api/qt/stock/get
+  # CN 基金/ETF K线历史
+  cn-kline-url: https://push2his.eastmoney.com/api/qt/stock/kline/get
+  # CN 基金排行榜
+  cn-fund-rank-url: https://push2.eastmoney.com/api/qt/clist/get
+  # CN 基金 Referer
+  cn-fund-referer: https://fund.eastmoney.com/
+  # US ETF 行情（Yahoo Finance）
+  us-market-url: https://query1.finance.yahoo.com/v8/finance/chart/{code}
+  # 新闻 - 财联社
+  news-cls-url: https://www.cls.cn/nodeapi/telegraphList
+  # 新闻 - Tavily 搜索
+  news-tavily-url: https://api.tavily.com/search
+  # LLM - Anthropic API
+  anthropic-base-url: https://api.anthropic.com/v1/messages
+
   cn-fund-estimate-sampling-enabled: ${CN_FUND_ESTIMATE_SAMPLING_ENABLED:true}
   cn-fund-estimate-sampling-interval-seconds: ${CN_FUND_ESTIMATE_SAMPLING_INTERVAL_SECONDS:60}
   cn-fund-estimate-sampling-retention-days: ${CN_FUND_ESTIMATE_SAMPLING_RETENTION_DAYS:7}

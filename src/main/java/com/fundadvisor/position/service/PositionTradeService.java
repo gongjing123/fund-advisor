@@ -12,6 +12,8 @@ import com.fundadvisor.user.entity.UserEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -175,7 +177,7 @@ public class PositionTradeService {
             if (currentUnits == null || currentUnits <= 0d) {
                 throw new IllegalArgumentException("Position has no units to close");
             }
-            return round4(currentUnits);
+            return floor4(currentUnits);
         }
         return requirePositive(requestedUnits, "units must be positive");
     }
@@ -224,5 +226,12 @@ public class PositionTradeService {
 
     private double round4(double value) {
         return Math.round(value * 10000.0d) / 10000.0d;
+    }
+
+    private double floor4(double value) {
+        if (value <= 0d) {
+            return 0d;
+        }
+        return BigDecimal.valueOf(value).setScale(4, RoundingMode.DOWN).doubleValue();
     }
 }

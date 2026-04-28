@@ -40,6 +40,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -61,6 +63,7 @@ public class SimService {
     private static final LocalTime RUN_TIME = LocalTime.of(13, 00);
     private static final long PREVIEW_TTL_MINUTES = 30L;
     private static final long DASHBOARD_CACHE_TTL_MS = 5000L;
+    private static final double UNIT_TICK = 0.0001d;
 
     private final PositionMapper positionMapper;
     private final SimAccountMapper simAccountMapper;
@@ -117,7 +120,7 @@ public class SimService {
             throw new IllegalArgumentException("真实持仓金额无效，无法初始化模拟盘");
         }
 
-        double initialPrincipal = round2(Math.min(DEFAULT_PRINCIPAL, totalAmount));
+        double initialPrincipal = DEFAULT_PRINCIPAL;
 
         SimAccountEntity account = new SimAccountEntity();
         account.setUserId(user.getId());
@@ -159,9 +162,10 @@ public class SimService {
             allocated += valueOrZero(sim.getAmount());
             positionCount++;
         }
-        // 账户总资产上限为 DEFAULT_PRINCIPAL：
+        // 账户总资产固定为 DEFAULT_PRINCIPAL（本金）：
         // - 若真实持仓总额超过上限，则按比例缩放持仓，总资产不超过上限；
         // - 若真实持仓总额低于上限，则完整镜像真实持仓，其余部分作为可用现金。
+        // - 本金始终为 DEFAULT_PRINCIPAL，ROI 基于此计算。
         account.setCashBalance(round2(Math.max(0d, DEFAULT_PRINCIPAL - allocated)));
         account.setStartingAsset(round2(account.getCashBalance() + totalMarketValue(loadSimPositions(account.getId()))));
         simAccountMapper.updateById(account);
@@ -178,6 +182,9 @@ public class SimService {
 
     public SimRunPreviewResponse startRun(UserEntity user) {
         SimAccountEntity account = requireAccount(user.getId());
+        // Settle any due trades first so the preview reflects the correct effective holdings.
+        settleDueTrades(account, currentDate());
+        account = requireAccount(user.getId());
         validateRunTime();
         cleanupExpiredPreviews();
         RunContext context = prepareRunContext(account);
@@ -287,6 +294,8 @@ public class SimService {
         int settled = settleDueTrades(account, currentDate());
         if (settled > 0) {
             evictDashboardCache(account.getId());
+            // Reload account to get the cash balance updated by settlement.
+            account = requireAccount(user.getId());
         }
         CachedDashboard cached = readDashboardCache(account.getId());
         if (cached != null) {
@@ -328,6 +337,20 @@ public class SimService {
         for (SimPositionEntity sim : simPositions) {
             simByCode.put(normalizeCode(sim.getCode()), sim);
         }
+
+        // Compute market value directly from settled sim positions to ensure consistency
+        // with the already-settled cashBalance. Using snapshots here could return stale data
+        // from the 20-second snapshot cache, creating a mismatch between cash and market value.
+        double positionCostBasis = 0d;
+        double totalMarketValue = 0d;
+        Map<String, Double> simMarketValueByCode = new LinkedHashMap<String, Double>();
+        for (SimPositionEntity sim : simPositions) {
+            double simMv = computeSimPositionMarketValue(sim);
+            simMarketValueByCode.put(normalizeCode(sim.getCode()), simMv);
+            totalMarketValue += simMv;
+            positionCostBasis += valueOrZero(sim.getAmount());
+        }
+
         for (PositionEntity real : realPositions) {
             SimHoldingCompareItem item = new SimHoldingCompareItem();
             item.setCode(real.getCode());
@@ -336,7 +359,7 @@ public class SimService {
             item.setRealUnits(real.getUnits());
             SimPositionEntity sim = simByCode.remove(normalizeCode(real.getCode()));
             if (sim != null) {
-                item.setSimAmount(sim.getAmount());
+                item.setSimAmount(valueOrZero(simMarketValueByCode.get(normalizeCode(sim.getCode()))));
                 item.setSimUnits(sim.getUnits());
             }
             response.getHoldingCompare().add(item);
@@ -345,21 +368,24 @@ public class SimService {
             SimHoldingCompareItem item = new SimHoldingCompareItem();
             item.setCode(leftover.getCode());
             item.setName(leftover.getName());
-            item.setSimAmount(leftover.getAmount());
+            item.setSimAmount(valueOrZero(simMarketValueByCode.get(normalizeCode(leftover.getCode()))));
             item.setSimUnits(leftover.getUnits());
             response.getHoldingCompare().add(item);
         }
 
-        response.setMarketValue(round2(totalMarketValue(simPositions)));
+        response.setMarketValue(round2(totalMarketValue));
         response.setLatestAsset(round2(response.getCashBalance() + valueOrZero(response.getMarketValue())));
         if (response.getStartingAsset() == null || response.getStartingAsset() <= 0d) {
             response.setStartingAsset(response.getLatestAsset());
         }
         double initialPrincipal = valueOrZero(response.getInitialPrincipal());
-        double holdingProfit = round2(valueOrZero(response.getMarketValue()) - initialPrincipal);
+        // holdingProfit: position-level P&L = market value - position cost basis
+        double holdingProfit = round2(valueOrZero(response.getMarketValue()) - positionCostBasis);
         response.setHoldingProfit(holdingProfit);
-        response.setHoldingReturnPct(initialPrincipal <= 0d ? 0d : round2(holdingProfit * 100d / initialPrincipal));
-        double accountProfit = holdingProfit;
+        double positionCostForReturn = positionCostBasis > 0d ? positionCostBasis : initialPrincipal;
+        response.setHoldingReturnPct(positionCostForReturn <= 0d ? 0d : round2(holdingProfit * 100d / positionCostForReturn));
+        // accountProfit: total account P&L = latest asset - starting asset
+        double accountProfit = round2(valueOrZero(response.getLatestAsset()) - valueOrZero(response.getStartingAsset()));
         response.setAccountProfit(accountProfit);
         response.setAccountReturnPct(initialPrincipal <= 0d ? 0d : round2(accountProfit * 100d / initialPrincipal));
         response.setStageStats(buildStageStats(valueOrZero(response.getStartingAsset()), runs));
@@ -556,10 +582,13 @@ public class SimService {
                 }
                 Map<String, SimPositionEntity> positionByCode = new LinkedHashMap<String, SimPositionEntity>();
                 Map<String, Double> virtualUnitsByCode = new LinkedHashMap<String, Double>();
+                // Track original (pre-run) units separately so same-run BUYs cannot be sold in the same run.
+                Map<String, Double> originalUnitsByCode = new LinkedHashMap<String, Double>();
                 for (SimPositionEntity position : loadSimPositions(account.getId())) {
                     String code = normalizeCode(position.getCode());
                     positionByCode.put(code, position);
                     virtualUnitsByCode.put(code, valueOrZero(position.getUnits()));
+                    originalUnitsByCode.put(code, valueOrZero(position.getUnits()));
                 }
                 double virtualCashBalance = valueOrZero(account.getCashBalance());
 
@@ -604,15 +633,27 @@ public class SimService {
                     // T+1: executeDecision only records PENDING trades.
                     // It must NOT mutate sim positions or cash balances on the same day.
                     if ("BUY".equals(normalizedAction)) {
-                        double spend = Math.min(requestedAmount, virtualCashBalance);
-                        if (spend <= 0d) {
+                        double spendLimit = Math.min(requestedAmount, virtualCashBalance);
+                        if (spendLimit <= 0d) {
                             action.setStatus("rejected");
                             action.setExecutedAmount(0d);
                             action.setExecutedUnits(0d);
                             continue;
                         }
-                        double units = round4(spend / price);
+                        double units = floor4(spendLimit / price);
+                        double spend = round2(units * price);
+                        int safety = 0;
+                        while (units > 0d && spend > spendLimit && safety++ < 10) {
+                            units = floor4(units - UNIT_TICK);
+                            spend = round2(units * price);
+                        }
                         if (units <= 0d) {
+                            action.setStatus("rejected");
+                            action.setExecutedAmount(0d);
+                            action.setExecutedUnits(0d);
+                            continue;
+                        }
+                        if (spend <= 0d || spend > spendLimit) {
                             action.setStatus("rejected");
                             action.setExecutedAmount(0d);
                             action.setExecutedUnits(0d);
@@ -632,6 +673,7 @@ public class SimService {
                             position.setAmount(0d);
                             positionByCode.put(normalizedCode, position);
                             virtualUnitsByCode.put(normalizedCode, 0d);
+                            originalUnitsByCode.put(normalizedCode, 0d);
                         }
                         saveTrade(account, run, position, normalizedAction, units, price, spend, action.getReason());
                         virtualCashBalance = round2(virtualCashBalance - spend);
@@ -639,7 +681,9 @@ public class SimService {
                         action.setExecutedAmount(spend);
                         action.setExecutedUnits(units);
                     } else {
-                        double effectiveUnits = valueOrZero(virtualUnitsByCode.get(normalizedCode));
+                        // Use originalUnitsByCode (pre-run effective units) for SELL checks,
+                        // so same-run BUYs cannot be sold in the same run (T+1 safety).
+                        double effectiveUnits = valueOrZero(originalUnitsByCode.get(normalizedCode));
                         if (position == null || effectiveUnits <= 0d) {
                             action.setStatus("rejected");
                             action.setExecutedAmount(0d);
@@ -656,7 +700,7 @@ public class SimService {
                         }
                         double sellUnits = "CLOSE".equals(normalizedAction)
                                 ? effectiveUnits
-                                : round4(Math.min(effectiveUnits, sellAmount / price));
+                                : floor4(Math.min(effectiveUnits, sellAmount / price));
                         if (sellUnits <= 0d) {
                             action.setStatus("rejected");
                             action.setExecutedAmount(0d);
@@ -664,10 +708,22 @@ public class SimService {
                             continue;
                         }
                         double actualAmount = round2(sellUnits * price);
+                        int safety = 0;
+                        while (sellUnits > 0d && actualAmount > sellAmount && safety++ < 10) {
+                            sellUnits = floor4(sellUnits - UNIT_TICK);
+                            actualAmount = round2(sellUnits * price);
+                        }
+                        if (sellUnits <= 0d || actualAmount <= 0d || actualAmount > sellAmount) {
+                            action.setStatus("rejected");
+                            action.setExecutedAmount(0d);
+                            action.setExecutedUnits(0d);
+                            continue;
+                        }
                         double remainingUnits = round4(Math.max(0d, effectiveUnits - sellUnits));
                         saveTrade(account, run, position, remainingUnits <= 0d ? "CLOSE" : normalizedAction, sellUnits, price, actualAmount, action.getReason());
                         virtualCashBalance = round2(virtualCashBalance + actualAmount);
                         virtualUnitsByCode.put(normalizedCode, remainingUnits);
+                        originalUnitsByCode.put(normalizedCode, remainingUnits);
                         action.setExecutedAmount(actualAmount);
                         action.setExecutedUnits(sellUnits);
                     }
@@ -1113,6 +1169,35 @@ public class SimService {
         return account;
     }
 
+    /**
+     * Compute current market value for a single sim position by fetching a fresh snapshot.
+     * This avoids relying on the 20-second snapshot cache which may hold stale pre-settlement data.
+     */
+    private double computeSimPositionMarketValue(SimPositionEntity sim) {
+        if (sim == null || sim.getUnits() == null || sim.getUnits() <= 0d) {
+            return 0d;
+        }
+        try {
+            PositionEntity fake = new PositionEntity();
+            fake.setId(0L);
+            fake.setUserId(0L);
+            fake.setAssetType(sim.getAssetType());
+            fake.setMarket(sim.getMarket());
+            fake.setCode(sim.getCode());
+            fake.setName(sim.getName());
+            fake.setCurrency(sim.getCurrency());
+            fake.setUnits(sim.getUnits());
+            fake.setAvgCost(sim.getAvgCost());
+            fake.setAmount(sim.getAmount());
+            fake.setLastBuyDate(sim.getLastBuyDate());
+            SnapshotItem snapshot = marketSnapshotService.buildSnapshotForPosition(fake);
+            return snapshot == null ? 0d : valueOrZero(snapshot.getPositionAmount());
+        } catch (Exception e) {
+            log.debug("Failed to compute market value for sim position code={}: {}", sim.getCode(), e.getMessage());
+            return 0d;
+        }
+    }
+
     protected LocalDate currentDate() {
         return LocalDate.now();
     }
@@ -1294,6 +1379,13 @@ public class SimService {
 
     private double round4(double value) {
         return Math.round(value * 10000d) / 10000d;
+    }
+
+    private double floor4(double value) {
+        if (value <= 0d) {
+            return 0d;
+        }
+        return BigDecimal.valueOf(value).setScale(4, RoundingMode.DOWN).doubleValue();
     }
 
     private static class RunContext {

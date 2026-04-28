@@ -222,6 +222,37 @@ class SimServiceTest {
     }
 
     @Test
+    void executeDecisionShouldNotRoundUpBuyUnitsBeyondCashLimit() {
+        SimAccountEntity account = account(10L, 1L, 1d);
+        SimRunEntity run = run(20L, 10L, 1L, LocalDate.of(2026, 3, 26));
+        SimDecisionResult result = new SimDecisionResult();
+        SimDecisionAction action = new SimDecisionAction();
+        action.setCode("000001");
+        action.setName("Test Fund");
+        action.setAssetType("cn_fund");
+        action.setMarket("CN");
+        action.setAction("BUY");
+        action.setAmount(1d);
+        result.setActions(Collections.singletonList(action));
+
+        double trickyPrice = 1d / 3.0000505d;
+        SnapshotItem snapshot = snapshot("000001", "Test Fund", "cn_fund", "CN", "CNY", trickyPrice);
+
+        when(simPositionMapper.selectList(any())).thenReturn(Collections.emptyList());
+
+        SimDecisionResult executed = service.executeDecision(account, run, result, Collections.singletonList(snapshot));
+
+        assertThat(executed.getActions()).hasSize(1);
+        assertThat(executed.getActions().get(0).getStatus()).isEqualTo("submitted");
+        assertThat(executed.getActions().get(0).getExecutedAmount()).isCloseTo(1d, within(0.0001d));
+        assertThat(executed.getActions().get(0).getExecutedUnits()).isCloseTo(3d, within(0.00001d));
+
+        ArgumentCaptor<SimTradeEntity> captor = ArgumentCaptor.forClass(SimTradeEntity.class);
+        verify(simTradeMapper).insert(captor.capture());
+        assertThat(captor.getValue().getUnits()).isCloseTo(3d, within(0.00001d));
+    }
+
+    @Test
     void executeDecisionShouldSkipWhenPricingIsNotUsableForTrade() {
         SimAccountEntity account = account(10L, 1L, 1000d);
         SimRunEntity run = run(20L, 10L, 1L, LocalDate.of(2026, 3, 26));
