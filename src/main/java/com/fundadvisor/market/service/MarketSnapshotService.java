@@ -611,7 +611,7 @@ public class MarketSnapshotService {
         if ("fallback_cost".equals(valueType)) {
             return "fallback";
         }
-        if ("realtime_price".equals(valueType) || "quote_price".equals(valueType)) {
+        if ("realtime_price".equals(valueType) || "quote_price".equals(valueType) || "futures_price".equals(valueType) || "index_estimate".equals(valueType)) {
             return "realtime";
         }
         if ("estimate_nav".equals(valueType)) {

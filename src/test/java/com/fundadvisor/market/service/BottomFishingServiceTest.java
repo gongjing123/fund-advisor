@@ -188,7 +188,7 @@ class BottomFishingServiceTest {
         private List<DailyLeaderItem> universe = new ArrayList<DailyLeaderItem>();
 
         StubCnMarketService() {
-            super(new com.fasterxml.jackson.databind.ObjectMapper(), mock(CnFundEstimateSampleService.class));
+            super(new com.fasterxml.jackson.databind.ObjectMapper(), mock(CnFundEstimateSampleService.class), null);
         }
 
         void setUniverse(List<DailyLeaderItem> universe) {

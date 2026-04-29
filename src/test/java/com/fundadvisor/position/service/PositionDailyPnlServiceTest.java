@@ -230,7 +230,7 @@ class PositionDailyPnlServiceTest {
         private final Map<String, List<DailyValuePoint>> fundSeriesByCode = new LinkedHashMap<String, List<DailyValuePoint>>();
 
         StubCnMarketService() {
-            super(null, null);
+            super(null, null, null);
         }
 
         void putFundSeries(String code, List<DailyValuePoint> points) {
@@ -245,7 +245,7 @@ class PositionDailyPnlServiceTest {
 
     private static class StubUsMarketService extends UsMarketService {
         StubUsMarketService() {
-            super(null);
+            super(null, null);
         }
     }
 }

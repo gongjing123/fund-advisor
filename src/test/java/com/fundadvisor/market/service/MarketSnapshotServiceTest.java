@@ -299,7 +299,7 @@ class MarketSnapshotServiceTest {
         private Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
 
         StubCnMarketService() {
-            super(null, null);
+            super(null, null, null);
         }
 
         @Override
@@ -312,7 +312,7 @@ class MarketSnapshotServiceTest {
         private Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
 
         StubUsMarketService() {
-            super(null);
+            super(null, null);
         }
 
         @Override
