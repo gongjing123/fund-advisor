@@ -2,9 +2,10 @@ HELP.md
 target/
 bin/
 !**/src/main/**
-!**/src/test/**
+!**/src/test**/
 logs/
 claude/
+.claude/
 .vscode/
 ### IntelliJ IDEA ###
 ./.idea/
