@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>板块总览 - Fund Advisor</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <header class="topbar topbar-nav-shell">
+    <div>
+      <div class="brand">Fund Advisor</div>
+      <div class="muted">基金 / ETF 单体工作台</div>
+    </div>
+    <nav class="topbar-nav" aria-label="主导航">
+      <a href="/" class="topbar-nav-link">首页 / 持仓</a>
+      <a href="/sim" class="topbar-nav-link">AI 模拟盘</a>
+      <a href="/review" class="topbar-nav-link">复盘</a>
+      <a href="/insights" class="topbar-nav-link">决策信息</a>
+    </nav>
+    <div class="topbar-actions">
+      <div class="topbar-user">当前用户：<span id="current-username">加载中...</span></div>
+      <button id="btn-refresh-sectors" class="btn btn-secondary" type="button">刷新</button>
+      <button id="btn-logout" class="btn btn-secondary" type="button">退出登录</button>
+    </div>
+  </header>
+
+  <main class="container page-shell">
+    <section class="page-section">
+      <div class="page-section-head page-section-head-accent">
+        <div>
+          <h2>板块总览</h2>
+          <p class="muted">A 股行业板块、商品期货与海外指数的当日涨跌幅和连涨天数。数据来源：Sina Finance 实时行情。</p>
+        </div>
+      </div>
+      <section class="card page-card">
+        <div id="sectors-status" class="muted status-line"></div>
+        <div id="sectors-table" class="table-wrap"></div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/assets/api.js"></script>
+  <script src="/assets/sectors.js"></script>
+</body>
+</html>
