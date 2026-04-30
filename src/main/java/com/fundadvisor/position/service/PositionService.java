@@ -3,6 +3,7 @@ package com.fundadvisor.position.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fundadvisor.common.exception.NotFoundException;
 import com.fundadvisor.market.service.CnMarketService;
+import com.fundadvisor.market.service.MarketSnapshotService;
 import com.fundadvisor.market.service.UsMarketService;
 import com.fundadvisor.position.dto.PositionRequest;
 import com.fundadvisor.position.dto.PositionResolveResponse;
@@ -35,13 +36,16 @@ public class PositionService {
     private final PositionMapper positionMapper;
     private final CnMarketService cnMarketService;
     private final UsMarketService usMarketService;
+    private final MarketSnapshotService marketSnapshotService;
 
     public PositionService(PositionMapper positionMapper,
                            CnMarketService cnMarketService,
-                           UsMarketService usMarketService) {
+                           UsMarketService usMarketService,
+                           MarketSnapshotService marketSnapshotService) {
         this.positionMapper = positionMapper;
         this.cnMarketService = cnMarketService;
         this.usMarketService = usMarketService;
+        this.marketSnapshotService = marketSnapshotService;
     }
 
     public List<PositionResponse> list(UserEntity user) {
@@ -49,7 +53,16 @@ public class PositionService {
         for (PositionEntity entity : positionMapper.selectList(new LambdaQueryWrapper<PositionEntity>()
                 .eq(PositionEntity::getUserId, user.getId())
                 .orderByDesc(PositionEntity::getUpdatedAt))) {
-            items.add(toResponse(entity));
+            PositionResponse response = toResponse(entity);
+            // 填充关联板块及板块实时涨跌
+            String sectorBoard = marketSnapshotService.inferSectorBoard(entity, null);
+            response.setSectorBoard(sectorBoard);
+            try {
+                response.setSectorBoardChangePct(cnMarketService.fetchSectorChangePct(sectorBoard));
+            } catch (Exception ignored) {
+                response.setSectorBoardChangePct(null);
+            }
+            items.add(response);
         }
         return items;
     }

@@ -1,6 +1,7 @@
 package com.fundadvisor.position.service;
 
 import com.fundadvisor.market.service.CnMarketService;
+import com.fundadvisor.market.service.MarketSnapshotService;
 import com.fundadvisor.market.service.UsMarketService;
 import com.fundadvisor.position.dto.PositionRequest;
 import com.fundadvisor.position.dto.PositionResolveResponse;
@@ -33,12 +34,14 @@ class PositionServiceTest {
     private CnMarketService cnMarketService;
     @Mock
     private UsMarketService usMarketService;
+    @Mock
+    private MarketSnapshotService marketSnapshotService;
 
     private PositionService service;
 
     @BeforeEach
     void setUp() {
-        service = new PositionService(positionMapper, cnMarketService, usMarketService);
+        service = new PositionService(positionMapper, cnMarketService, usMarketService, marketSnapshotService);
     }
 
     @Test

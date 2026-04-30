@@ -15,6 +15,8 @@ public class PositionResponse {
     private Double amount;
     private LocalDate lastBuyDate;
     private String notes;
+    private String sectorBoard;
+    private Double sectorBoardChangePct;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -42,6 +44,10 @@ public class PositionResponse {
     public void setLastBuyDate(LocalDate lastBuyDate) { this.lastBuyDate = lastBuyDate; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
+    public String getSectorBoard() { return sectorBoard; }
+    public void setSectorBoard(String sectorBoard) { this.sectorBoard = sectorBoard; }
+    public Double getSectorBoardChangePct() { return sectorBoardChangePct; }
+    public void setSectorBoardChangePct(Double sectorBoardChangePct) { this.sectorBoardChangePct = sectorBoardChangePct; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

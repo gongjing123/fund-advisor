@@ -35,4 +35,9 @@ public class UiController {
     public String login() {
         return "login";
     }
+
+    @GetMapping("/sectors")
+    public String sectors() {
+        return "sectors";
+    }
 }

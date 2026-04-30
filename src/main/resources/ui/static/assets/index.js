@@ -54,7 +54,9 @@
       bottomCandidates: ''
     },
     dashboardRefreshTimer: null,
-    dashboardRefreshInFlight: false
+    dashboardRefreshInFlight: false,
+    sectorOverview: { items: [], updated_at: null },
+    sectorOverviewLoaded: false
   };
 
   var ADVICE_TASK_STORAGE_KEY = 'fund-advisor-active-advice-task';
@@ -2143,7 +2145,8 @@
       var trendButton = p.asset_type === 'cn_fund'
         ? '<button class="btn btn-secondary btn-sm" data-action="toggle-trend" data-id="' + esc(p.id) + '">估值详情</button>'
         : '';
-      var sector = snapshot && snapshot.sector_board ? snapshot.sector_board : '-';
+      var sector = (snapshot && snapshot.sector_board) || p.sector_board || '-';
+      var sectorChangePct = p.sector_board_change_pct != null ? p.sector_board_change_pct : p.sectorBoardChangePct;
       var recordedAmount = getRecordedAmount(p);
       var liveAmount = getLiveAmount(p, snapshot);
       var positionPnl = getPositionPnl(p, snapshot);
@@ -2155,7 +2158,8 @@
       var mainRow = '' +
         '<tr data-position-row-id="' + esc(p.id) + '" data-position-code="' + esc(p.code || '') + '">' +
         '<td><div class="strong">' + esc(p.name) + '</div><div class="muted">' + esc(p.code) + ' / ' + esc(assetTypeLabel(p.asset_type)) + '</div></td>' +
-        '<td><div>' + esc((p.market || '-') + ' / ' + (p.currency || '-')) + '</div><div class="muted">板块：' + esc(sector) + '</div></td>' +
+        '<td><div>' + esc((p.market || '-') + ' / ' + (p.currency || '-')) + '</div></td>' +
+        '<td><div>' + esc(sector) + '</div>' + (sectorChangePct != null ? '<div class="' + esc(colorClassForNumber(sectorChangePct)) + '">' + esc(fmtSignedPct(sectorChangePct)) + '</div>' : '') + '</td>' +
         '<td class="num">' + esc(fmtNum(p.units, 2)) + '</td>' +
         '<td class="num">' + esc(fmtNum(p.avg_cost, 4)) + '</td>' +
         '<td class="num"><div>' + esc(fmtNum(snapshot ? snapshot.latest_price_or_nav : null, 4)) + '</div><div class="muted">' + esc(getSnapshotValueMetaText(snapshot)) + '</div></td>' +
@@ -2189,7 +2193,7 @@
       autoRefreshNote +
       '<table class="table merged-position-table">' +
       '<thead><tr>' +
-      '<th>标的</th><th>市场/币种 / 板块</th>' + renderSortableHeader('份额', 'units', true) + renderSortableHeader('成本', 'avg_cost', true) +
+      '<th>标的</th><th>市场/币种</th><th>关联板块</th>' + renderSortableHeader('份额', 'units', true) + renderSortableHeader('成本', 'avg_cost', true) +
       renderSortableHeader('价格/净值', 'latest_price_or_nav', true) + renderSortableHeader('最新净值', 'last_nav', true) + renderSortableHeader('当日涨跌参考', 'day_change_pct', true) + renderSortableHeader('当日收益参考', 'day_profit', true) +
       renderSortableHeader('记录投入金额', 'recorded_amount', true) + renderSortableHeader('持仓市值', 'position_amount', true) + renderSortableHeader('总浮盈亏', 'position_pnl', true) + renderSortableHeader('收益率', 'position_return_pct', true) +
       '<th>来源 / 语义</th><th>备注</th><th>操作</th>' +
@@ -2438,6 +2442,62 @@
         '<div class="muted">' + esc(fmtDateTime(item.generated_at)) + ' / 已持有 ' + esc(item.holding_count) + ' 条 / 建仓 ' + esc(item.candidate_count) + ' 条</div>' +
         '</div>';
     }).join('');
+  }
+
+  // ── 板块总览 ──
+  async function refreshSectorOverview() {
+    var statusEl = $('sector-overview-status');
+    var gridEl = $('sector-overview-grid');
+    if (statusEl) {
+      statusEl.className = 'muted status-line';
+      statusEl.textContent = '板块数据加载中...';
+    }
+    if (gridEl) gridEl.innerHTML = '';
+    try {
+      var data = await api.apiFetch('/api/market/sectors', { method: 'GET' });
+      state.sectorOverview = data || { items: [], updated_at: null };
+      state.sectorOverviewLoaded = true;
+    } catch (e) {
+      state.sectorOverviewLoaded = true;
+    }
+    renderSectorOverview();
+  }
+
+  function renderSectorOverview() {
+    var statusEl = $('sector-overview-status');
+    var gridEl = $('sector-overview-grid');
+    if (!gridEl) return;
+
+    var data = state.sectorOverview;
+    var items = (data && data.items) ? data.items : [];
+
+    if (statusEl) {
+      statusEl.className = 'muted status-line';
+      statusEl.textContent = data && data.updated_at ? ('更新时间：' + fmtDateTime(data.updated_at)) : '';
+    }
+
+    if (!items.length) {
+      gridEl.innerHTML = '<div class="muted">暂无板块数据。</div>';
+      return;
+    }
+
+    // 优先展示 A 股板块，其次商品期货，最后海外指数
+    var cnItems = items.filter(function (i) { return i.group === 'cn_sector'; });
+    var otherItems = items.filter(function (i) { return i.group !== 'cn_sector'; });
+    var topItems = cnItems.slice(0, 8);
+    if (topItems.length < 8) {
+      topItems = topItems.concat(otherItems.slice(0, 8 - topItems.length));
+    }
+    gridEl.innerHTML = '<div class="sector-grid-inner">' + topItems.map(function (item) {
+      var cls = item.changePct != null ? colorClassForNumber(item.changePct) : '';
+      var pct = item.changePct != null ? fmtSignedPct(item.changePct) : '-';
+      var rise = item.consecutiveRiseDays != null ? ('连涨 ' + item.consecutiveRiseDays + ' 天') : '';
+      return '<div class="sector-chip">'
+        + '<div class="sector-chip-name">' + esc(item.name) + '</div>'
+        + '<div class="sector-chip-change ' + esc(cls) + '">' + esc(pct) + '</div>'
+        + (rise ? '<div class="sector-chip-rise">' + esc(rise) + '</div>' : '')
+        + '</div>';
+    }).join('') + '</div>';
   }
 
   function renderAll() {
@@ -3299,6 +3359,9 @@
           setAdviceStatus(e && e.message ? e.message : '初始化失败', true);
         }
       });
+    }
+    if (hasEl('sector-overview-grid')) {
+      refreshSectorOverview();
     }
   }
 

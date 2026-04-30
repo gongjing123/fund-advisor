@@ -4,10 +4,12 @@ import com.fundadvisor.market.dto.BottomCandidatesResponse;
 import com.fundadvisor.market.dto.CnFundEstimateResponse;
 import com.fundadvisor.market.dto.CnFundTrendResponse;
 import com.fundadvisor.market.dto.DailyLeadersResponse;
+import com.fundadvisor.market.dto.SectorOverviewResponse;
 import com.fundadvisor.market.dto.SnapshotResponse;
 import com.fundadvisor.market.service.BottomFishingService;
 import com.fundadvisor.market.service.CnMarketService;
 import com.fundadvisor.market.service.MarketSnapshotService;
+import com.fundadvisor.market.service.SectorOverviewService;
 import com.fundadvisor.security.CurrentUserProvider;
 import com.fundadvisor.user.entity.UserEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,15 +25,18 @@ public class MarketController {
     private final MarketSnapshotService marketSnapshotService;
     private final CnMarketService cnMarketService;
     private final BottomFishingService bottomFishingService;
+    private final SectorOverviewService sectorOverviewService;
     private final CurrentUserProvider currentUserProvider;
 
     public MarketController(MarketSnapshotService marketSnapshotService,
                             CnMarketService cnMarketService,
                             BottomFishingService bottomFishingService,
+                            SectorOverviewService sectorOverviewService,
                             CurrentUserProvider currentUserProvider) {
         this.marketSnapshotService = marketSnapshotService;
         this.cnMarketService = cnMarketService;
         this.bottomFishingService = bottomFishingService;
+        this.sectorOverviewService = sectorOverviewService;
         this.currentUserProvider = currentUserProvider;
     }
 
@@ -63,5 +68,11 @@ public class MarketController {
     public CnFundTrendResponse getCnFundTrend(@RequestParam("code") String code, HttpServletRequest request) {
         currentUserProvider.require(request);
         return cnMarketService.getCnFundTrend(code);
+    }
+
+    @GetMapping("/sectors")
+    public SectorOverviewResponse getSectors(HttpServletRequest request) {
+        currentUserProvider.require(request);
+        return sectorOverviewService.getSectors();
     }
 }

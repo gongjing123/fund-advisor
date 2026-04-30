@@ -106,6 +106,14 @@ class CnMarketServiceResolveFuturesCodeTest {
     }
 
     @Test
+    void testQDIIOilGas() {
+        // 标普油气基金应匹配 b_SPSIOP 而非 b_SPX
+        assertEquals("b_SPSIOP", service.resolveQDIIIndexCode("标普油气"));
+        assertEquals("b_SPSIOP", service.resolveQDIIIndexCode("广发道琼斯美国石油(QDII)A"));
+        assertEquals("b_SPSIOP", service.resolveQDIIIndexCode("华宝油气(QDII)A"));
+    }
+
+    @Test
     void testQDIIJapan() {
         assertEquals("b_NKY", service.resolveQDIIIndexCode("华夏野村日经225ETF"));
         assertEquals("b_NKY", service.resolveQDIIIndexCode("华安日经225ETF"));
@@ -124,5 +132,45 @@ class CnMarketServiceResolveFuturesCodeTest {
         assertNull(service.resolveQDIIIndexCode(""));
         assertNull(service.resolveQDIIIndexCode(null));
         assertNull(service.resolveQDIIIndexCode("易方达中小盘混合"));
+    }
+
+    // ========== resolveSectorIndexCode 测试 ==========
+
+    @Test
+    void testSectorCommodity() {
+        assertEquals("nf_AG0", service.resolveSectorIndexCode("白银"));
+        assertEquals("nf_AU0", service.resolveSectorIndexCode("黄金ETF"));
+        assertEquals("nf_SC0", service.resolveSectorIndexCode("原油"));
+        assertEquals("nf_SC0", service.resolveSectorIndexCode("能源"));
+        assertEquals("nf_AL0", service.resolveSectorIndexCode("有色金属"));
+        assertEquals("nf_CU0", service.resolveSectorIndexCode("铜"));
+        assertEquals("nf_M0", service.resolveSectorIndexCode("豆粕"));
+        assertEquals("nf_I0", service.resolveSectorIndexCode("铁矿石"));
+        assertEquals("nf_RB0", service.resolveSectorIndexCode("螺纹钢"));
+    }
+
+    @Test
+    void testSectorGlobalIndex() {
+        assertEquals("b_SPSIOP", service.resolveSectorIndexCode("标普油气"));
+        assertEquals("b_SPSIOP", service.resolveSectorIndexCode("油气"));
+        assertEquals("b_SENSEX", service.resolveSectorIndexCode("印度"));
+        assertEquals("b_HSI", service.resolveSectorIndexCode("恒生科技"));
+        assertEquals("b_HSI", service.resolveSectorIndexCode("恒生指数"));
+        assertEquals("b_HSI", service.resolveSectorIndexCode("港股"));
+        assertEquals("b_SPX", service.resolveSectorIndexCode("标普500"));
+        assertEquals("b_SPX", service.resolveSectorIndexCode("美股"));
+        assertEquals("b_NKY", service.resolveSectorIndexCode("日经225"));
+        assertEquals("b_KOSPI", service.resolveSectorIndexCode("韩国"));
+        assertEquals("b_VNINDEX", service.resolveSectorIndexCode("越南"));
+        assertEquals("b_DAX", service.resolveSectorIndexCode("德国DAX"));
+        assertEquals("b_FTSE", service.resolveSectorIndexCode("英国"));
+    }
+
+    @Test
+    void testSectorNoMatch() {
+        assertNull(service.resolveSectorIndexCode(""));
+        assertNull(service.resolveSectorIndexCode(null));
+        assertNull(service.resolveSectorIndexCode("半导体"));
+        assertNull(service.resolveSectorIndexCode("沪深300"));
     }
 }

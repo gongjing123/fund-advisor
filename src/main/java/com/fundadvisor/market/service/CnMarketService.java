@@ -98,7 +98,7 @@ public class CnMarketService {
     private final AppProperties appProperties;
 
     private volatile Map<String, String> fundNameCache = null;
-    private volatile Map<String, String> fundTypeCache = null;
+    private volatile Map<String, String[]> fundTypeCache = null;
     private final Map<String, CachedEstimateRaw> estimateRawCache = new LinkedHashMap<String, CachedEstimateRaw>();
     private volatile CachedDailyLeaders cachedDailyLeaders = null;
 
@@ -367,12 +367,12 @@ public class CnMarketService {
      * 从 fundcode_search.js 加载基金类型映射（code → type），如 "商品"、"混合型-偏股" 等。
      * 使用独立缓存，与 fundNameCache 共享同一数据源但解析不同字段。
      */
-    private Map<String, String> loadFundTypeMap() {
+    private Map<String, String[]> loadFundTypeMap() {
         String url = appProperties.getCnFundCodeSearchUrl();
         String body = readUrlAsString(url, 10_000, "Mozilla/5.0", appProperties.getCnFundReferer(), StandardCharsets.UTF_8, Charset.forName("GB18030"));
         body = normalizeUtf8Bom(body);
 
-        Map<String, String> map = new LinkedHashMap<String, String>();
+        Map<String, String[]> map = new LinkedHashMap<String, String[]>();
         if (body == null) return map;
         int start = body.indexOf("[[");
         int end = body.lastIndexOf("]]");
@@ -383,9 +383,10 @@ public class CnMarketService {
             for (JsonNode item : arr) {
                 if (item.isArray() && item.size() >= 4) {
                     String fundCode = item.get(0).asText("");
+                    String fundName = item.get(2).asText("");
                     String fundType = item.get(3).asText("");
-                    if (!fundCode.isEmpty() && !fundType.isEmpty()) {
-                        map.put(fundCode, fundType);
+                    if (!fundCode.isEmpty()) {
+                        map.put(fundCode, new String[]{fundName, fundType});
                     }
                 }
             }
@@ -403,13 +404,13 @@ public class CnMarketService {
         String cleaned = normalizeCnFundCode(code);
         if (cleaned == null || cleaned.isEmpty()) return false;
         try {
-            Map<String, String> cache = this.fundTypeCache;
+            Map<String, String[]> cache = this.fundTypeCache;
             if (cache == null) {
                 cache = loadFundTypeMap();
                 this.fundTypeCache = cache;
             }
-            String type = cache.get(cleaned);
-            return "商品".equals(type);
+            String[] info = cache.get(cleaned);
+            return info != null && "商品".equals(info[1]);
         } catch (Exception e) {
             log.warn("Failed to check fund type for code={}", code, e);
             return false;
@@ -417,19 +418,27 @@ public class CnMarketService {
     }
 
     /**
-     * 判断基金是否为 QDII 型（东方财富 fundcode_search.js 中 type 含 "QDII"）。
+     * 判断基金是否为 QDII 型。
+     * 检查 fundcode_search.js 中 type 含 "QDII"，或基金名称含 "QDII"。
+     * 部分 QDII 基金的 type 是"指数型-海外股票"而非"QDII-xxx"，需要额外检查名称。
      */
-    boolean isQDIIFund(String code) {
+    boolean isQDIIFund(String code, String fundName) {
         String cleaned = normalizeCnFundCode(code);
         if (cleaned == null || cleaned.isEmpty()) return false;
+        // 先检查名称中是否含 QDII（最直接的判断）
+        String name = safeTrim(fundName);
+        if (name.toUpperCase().contains("QDII")) {
+            return true;
+        }
+        // 再检查 fundcode_search.js 中的 type 字段
         try {
-            Map<String, String> cache = this.fundTypeCache;
+            Map<String, String[]> cache = this.fundTypeCache;
             if (cache == null) {
                 cache = loadFundTypeMap();
                 this.fundTypeCache = cache;
             }
-            String type = cache.get(cleaned);
-            return type != null && type.contains("QDII");
+            String[] info = cache.get(cleaned);
+            return info != null && info[1] != null && info[1].contains("QDII");
         } catch (Exception e) {
             log.warn("Failed to check QDII fund type for code={}", code, e);
             return false;
@@ -441,22 +450,61 @@ public class CnMarketService {
      * 返回 Sina 全球指数代码（如 b_SENSEX, b_NIFTY），无法匹配返回 null。
      */
     String resolveQDIIIndexCode(String fundName) {
-        String name = safeTrim(fundName).toUpperCase();
+        String result = matchQDIIIndexByKeywords(safeTrim(fundName));
+        return result;
+    }
+
+    /**
+     * 带 fundcode_search.js + fundgz 名称回退的 QDII 指数解析。
+     * 当 resolvedName 不含关键词时，尝试从外部数据源获取完整名称再匹配。
+     */
+    String resolveQDIIIndexCodeWithFallback(String code, String fundName) {
+        String result = matchQDIIIndexByKeywords(safeTrim(fundName));
+        if (result != null) {
+            return result;
+        }
+        // 名称匹配失败，从 fundcode_search.js 获取标准全称再匹配
+        String cleaned = normalizeCnFundCode(code);
+        if (cleaned == null || cleaned.isEmpty()) return null;
+        try {
+            Map<String, String[]> cache = this.fundTypeCache;
+            if (cache == null) {
+                cache = loadFundTypeMap();
+                this.fundTypeCache = cache;
+            }
+            String[] info = cache.get(cleaned);
+            if (info != null && info[0] != null && !info[0].isEmpty()) {
+                result = matchQDIIIndexByKeywords(info[0]);
+            }
+        } catch (Exception e) {
+            log.warn("Failed QDII index fallback for code={}", code, e);
+        }
+        return result;
+    }
+
+    private String matchQDIIIndexByKeywords(String name) {
         if (name.isEmpty()) return null;
+        String upper = name.toUpperCase();
         // 印度基金 → Sensex 或 Nifty
-        if (name.contains("印度")) return "b_SENSEX";
+        if (upper.contains("印度")) return "b_SENSEX";
+        // 标普油气基金 → S&P Oil & Gas Index
+        if (upper.contains("标普油气") || upper.contains("油气") || upper.contains("石油")) return "b_SPSIOP";
+        // 恒生科技基金不走这里，因为恒生科技≠恒生指数，fundgz 估值更准确
+        if (upper.contains("恒生科技")) return null;
+        // 恒生指数 / 港股 → 恒生指数
+        if (upper.contains("恒生") || upper.contains("港股")) return "b_HSI";
         // 美国基金 → 标普500
-        if (name.contains("美国") || name.contains("标普") || name.contains("S&P")) return "b_SPX";
+        if (upper.contains("美国") || upper.contains("标普") || upper.contains("S&P")) return "b_SPX";
         // 日本基金 → 日经225
-        if (name.contains("日本") || name.contains("日经")) return "b_NKY";
+        if (upper.contains("日本") || upper.contains("日经")) return "b_NKY";
         // 越南基金
-        if (name.contains("越南")) return "b_VNINDEX";
+        if (upper.contains("越南")) return "b_VNINDEX";
         // 韩国基金
-        if (name.contains("韩国")) return "b_KOSPI";
+        if (upper.contains("韩国")) return "b_KOSPI";
         // 德国基金
-        if (name.contains("德国")) return "b_DAX";
+        if (upper.contains("德国")) return "b_DAX";
         // 英国基金
-        if (name.contains("英国")) return "b_FTSE";
+        if (upper.contains("英国")) return "b_FTSE";
         return null;
     }
 
@@ -487,6 +535,52 @@ public class CnMarketService {
             log.warn("Failed to fetch global index change for {}", indexCode, e);
             return null;
         }
+    }
+
+    /**
+     * 根据板块名称匹配对应的 Sina 行情代码（期货主力连续或全球指数）。
+     * 用于获取板块实时涨跌幅。无法匹配返回 null。
+     */
+    String resolveSectorIndexCode(String sectorBoard) {
+        String sector = safeTrim(sectorBoard);
+        if (sector.isEmpty()) return null;
+        // 商品期货板块
+        if (sector.contains("白银")) return "nf_AG0";
+        if (sector.contains("黄金")) return "nf_AU0";
+        if (sector.contains("原油") || sector.contains("能源")) return "nf_SC0";
+        if (sector.contains("有色金属") || sector.contains("有色")) return "nf_AL0";
+        if (sector.contains("铜")) return "nf_CU0";
+        if (sector.contains("豆粕")) return "nf_M0";
+        if (sector.contains("铁矿")) return "nf_I0";
+        if (sector.contains("螺纹")) return "nf_RB0";
+        // 海外指数板块
+        if (sector.contains("标普油气") || sector.contains("油气")) return "b_SPSIOP";
+        if (sector.contains("印度")) return "b_SENSEX";
+        if (sector.contains("恒生科技") || sector.contains("恒生") || sector.contains("港股")) return "b_HSI";
+        if (sector.contains("纳斯达克") || sector.contains("纳指")) return "b_SPX";
+        if (sector.contains("标普")) return "b_SPX";
+        if (sector.contains("美国") || sector.contains("美股")) return "b_SPX";
+        if (sector.contains("日本") || sector.contains("日经")) return "b_NKY";
+        if (sector.contains("韩国")) return "b_KOSPI";
+        if (sector.contains("越南")) return "b_VNINDEX";
+        if (sector.contains("德国")) return "b_DAX";
+        if (sector.contains("英国")) return "b_FTSE";
+        return null;
+    }
+
+    /**
+     * 获取板块实时涨跌幅。支持商品期货和海外指数。
+     */
+    public Double fetchSectorChangePct(String sectorBoard) {
+        String indexCode = resolveSectorIndexCode(sectorBoard);
+        if (indexCode == null) return null;
+        if (indexCode.startsWith("nf_")) {
+            // 商品期货
+            Map<String, Double> futures = fetchSinaFuturesQuote(indexCode);
+            return futures == null ? null : futures.get("changePct");
+        }
+        // 海外指数
+        return fetchSinaGlobalIndexChange(indexCode);
     }
 
     public List<DailyValuePoint> getCnFundDailyValueSeries(String code) {
@@ -1246,13 +1340,14 @@ public class CnMarketService {
             String lastNavDate = resolveLastNavDate(raw, latestHistory);
             Double lastNavChangePct = calcLatestHistoryChangePct(historySeries);
 
-            // 诊断日志
-            log.info("CN fund snapshot debug: code={}, historySize={}, latestHistoryNav={}, rawEstimateNav={}, lastNav={}, lastNavChangePct={}",
-                    code, historySeries.size(),
-                    latestHistory == null ? "null" : latestHistory.getValue(),
-                    estimateNav, lastNav, lastNavChangePct);
-
-            if (estimateNav != null) {
+            // QDII 基金优先用 Sina 海外指数涨跌（fundgz 对 QDII 估值要么空要么严重过时），
+            // 非 QDII 基金用 fundgz 估值。
+            // QDII 且有指数映射 → 跳过 fundgz，走指数路径；
+            // QDII 无指数映射或非 QDII → 有 fundgz 就用 fundgz。
+            boolean _isQdii = isQDIIFund(code, resolvedName);
+            String _qdiiIdx = _isQdii ? resolveQDIIIndexCodeWithFallback(code, resolvedName) : null;
+            String qdiiIndexCode = _qdiiIdx;
+            if (estimateNav != null && qdiiIndexCode == null) {
                 snapshot.put("latest_price_or_nav", round4Nullable(estimateNav));
                 snapshot.put("day_change_pct", estimateChangeUsable ? estimateChange : null);
                 snapshot.put("data_source", "eastmoney_fund_estimate");
@@ -1268,7 +1363,7 @@ public class CnMarketService {
                 snapshot.put("possibly_delayed", Boolean.FALSE);
                 snapshot.put("pricing_usable_for_trade", Boolean.TRUE);
             } else {
-                // fundgz 无估值（LOF/QDII等）
+                // fundgz 无估值（LOF/部分QDII等）
                 // 先用权威数据源（fundcode_search.js type="商品"）判断是否为商品型基金
                 // 再用名称关键词匹配具体期货品种代码
                 String futuresCode = isCommodityFund(code) ? resolveFuturesCode(code, resolvedName) : null;
@@ -1326,8 +1421,17 @@ public class CnMarketService {
                         snapshot.put("pricing_usable_for_trade", Boolean.TRUE);
                     } else {
                         // Sina 也无数据，QDII 基金用对应海外市场指数涨跌估算当日变化
-                        String qdiiIndexCode = isQDIIFund(code) ? resolveQDIIIndexCode(resolvedName) : null;
-                        Double qdiiIndexChange = qdiiIndexCode != null ? fetchSinaGlobalIndexChange(qdiiIndexCode) : null;
+                        // 复用外层已计算的 qdiiIndexCode
+                        // 但如果 fundgz 无数据且最近净值足够新鲜，直接用最近净值更准确
+                        // （海外指数不含汇率影响，对部分 QDII 如印度基金偏差较大）
+                        boolean useQdiiIndex = qdiiIndexCode != null;
+                        if (useQdiiIndex && estimateNav == null && lastNavDate != null) {
+                            long navAge = daysBetweenDates(lastNavDate, LocalDate.now(ZoneId.of("Asia/Shanghai")).toString());
+                            if (navAge >= 0 && navAge <= 3) {
+                                useQdiiIndex = false; // 最近净值足够新，跳过指数代理
+                            }
+                        }
+                        Double qdiiIndexChange = useQdiiIndex ? fetchSinaGlobalIndexChange(qdiiIndexCode) : null;
                         if (qdiiIndexChange != null) {
                             snapshot.put("latest_price_or_nav", round4Nullable(lastNav));
                             snapshot.put("day_change_pct", qdiiIndexChange);
@@ -1551,6 +1655,20 @@ public class CnMarketService {
             return samples.get(samples.size() - 1).getTradeDate().toString();
         }
         return latestHistory == null ? null : latestHistory.getDate();
+    }
+
+    /**
+     * 计算两个日期字符串（yyyy-MM-dd）之间的日历天数差（from → to）。
+     * 解析失败返回 -1。
+     */
+    long daysBetweenDates(String from, String to) {
+        try {
+            LocalDate d1 = LocalDate.parse(from);
+            LocalDate d2 = LocalDate.parse(to);
+            return java.time.temporal.ChronoUnit.DAYS.between(d1, d2);
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     private String resolveLastNavDate(CnFundEstimateRaw raw, HistoryPoint latestHistory) {

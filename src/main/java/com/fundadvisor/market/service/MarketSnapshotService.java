@@ -376,7 +376,7 @@ public class MarketSnapshotService {
         return item;
     }
 
-    private String inferSectorBoard(PositionEntity position, Map<String, Object> marketData) {
+    public String inferSectorBoard(PositionEntity position, Map<String, Object> marketData) {
         String explicit = toString(marketData == null ? null : marketData.get("sector_board"), "");
         if (!explicit.isEmpty()) {
             return explicit;
@@ -388,151 +388,76 @@ public class MarketSnapshotService {
         }
         String upperName = name.toUpperCase(Locale.US);
         if ("us_etf".equals(assetType)) {
-            if (containsAny(upperName, "SEMICONDUCTOR", "SOXX", "SMH", "CHIP")) {
-                return "半导体";
-            }
-            if (containsAny(upperName, "AI", "ARTIFICIAL INTELLIGENCE", "ROBOT", "BOTZ")) {
-                return "人工智能";
-            }
-            if (containsAny(upperName, "CLOUD", "IGV", "SOFTWARE", "SAAS")) {
-                return "云计算";
-            }
-            if (containsAny(upperName, "CYBER", "HACK", "CIBR", "IHAK")) {
-                return "网络安全";
-            }
-            if (containsAny(upperName, "BIO", "BIOTECH", "GENOM", "XBI", "IBB")) {
-                return "生物科技";
-            }
-            if (containsAny(upperName, "HEALTH", "HEALTHCARE", "XLV", "VHT")) {
-                return "医疗健康";
-            }
-            if (containsAny(upperName, "ENERGY", "OIL", "XLE", "VDE")) {
-                return "能源";
-            }
-            if (containsAny(upperName, "FINANCIAL", "BANK", "XLF", "KBE")) {
-                return "金融";
-            }
-            if (containsAny(upperName, "DIVIDEND", "SCHD", "VYM", "HDV")) {
-                return "红利";
-            }
-            if (containsAny(upperName, "NASDAQ", "QQQ", "TECH", "TEC")) {
-                return "科技成长";
-            }
-            if (containsAny(upperName, "S&P", "SPY", "VOO", "IVV", "TOTAL MARKET", "VTI")) {
-                return "美股宽基";
-            }
+            // ====== 仅保留有 Sina 实时数据源的板块 ======
+            // 贵金属 ETF → 商品期货（Sina nf_AU0/nf_AG0）
             if (containsAny(upperName, "GOLD", "GLD", "SILVER", "SLV")) {
                 return "贵金属";
             }
-            return "美股ETF";
+            // 美股行业 ETF 无对应板块实时数据源 → 不显示
+            return null;
         }
         if ("cn_etf".equals(assetType)) {
-            if (containsAny(name, "芯片", "半导体", "集成电路")) {
-                return "半导体ETF";
-            }
-            if (containsAny(name, "人工智能", "AI", "机器人", "算力")) {
-                return "人工智能ETF";
-            }
-            if (containsAny(name, "新能源车", "汽车", "锂电", "光伏", "储能", "新能源")) {
-                return "新能源ETF";
-            }
-            if (containsAny(name, "军工", "国防", "航天")) {
-                return "军工ETF";
-            }
-            if (containsAny(name, "医药", "医疗", "创新药", "生物")) {
-                return "医药ETF";
-            }
-            if (containsAny(name, "消费", "白酒", "食品", "家电")) {
-                return "消费ETF";
-            }
-            if (containsAny(name, "证券", "券商")) {
-                return "券商ETF";
-            }
-            if (containsAny(name, "银行")) {
-                return "银行ETF";
-            }
-            if (containsAny(name, "红利", "高股息")) {
-                return "红利ETF";
-            }
-            if (containsAny(name, "科创50", "科创")) {
-                return "科创ETF";
-            }
-            if (containsAny(name, "创业板")) {
-                return "创业板ETF";
-            }
-            if (containsAny(name, "沪深300")) {
-                return "沪深300ETF";
-            }
-            if (containsAny(name, "中证500")) {
-                return "中证500ETF";
-            }
-            if (containsAny(name, "上证50")) {
-                return "上证50ETF";
-            }
-            if (containsAny(name, "恒生科技", "恒生互联网", "港股通", "恒生")) {
+            // ====== 仅保留有 Sina 实时数据源的板块 ======
+            // 港股 ETF → 恒生指数（Sina b_HSI）
+            if (containsAny(name, "恒生科技", "恒生互联网", "港股通", "恒生", "港股")) {
                 return "港股科技ETF";
             }
-            return "ETF";
+            // A 股行业 ETF 无对应板块实时数据源 → 不显示
+            return null;
         }
         if ("cn_fund".equals(assetType)) {
-            if (containsAny(name, "货币")) {
-                return "货币基金";
+            // ====== 仅保留有 Sina 实时数据源的板块 ======
+            // QDII/海外基金 → 海外指数（Sina b_xxx）
+            if (containsAny(name, "标普油气", "石油天然气", "石油", "油气勘探")) {
+                return "标普油气";
             }
-            if (containsAny(name, "纯债", "短债", "中短债", "可转债", "信用债", "利率债", "债券", "固收")) {
-                return "债券基金";
+            if (containsAny(name, "印度")) {
+                return "印度市场";
             }
-            if (containsAny(name, "沪深300")) {
-                return "沪深300指数";
+            if (containsAny(name, "日本", "日经")) {
+                return "日本市场";
             }
-            if (containsAny(name, "中证500")) {
-                return "中证500指数";
+            if (containsAny(name, "越南")) {
+                return "越南市场";
             }
-            if (containsAny(name, "创业板")) {
-                return "创业板主题";
+            if (containsAny(name, "韩国")) {
+                return "韩国市场";
             }
-            if (containsAny(name, "科创", "科创50")) {
-                return "科创主题";
+            if (containsAny(name, "德国")) {
+                return "德国市场";
             }
-            if (containsAny(name, "白酒")) {
-                return "白酒主题";
+            if (containsAny(name, "英国")) {
+                return "英国市场";
             }
-            if (containsAny(name, "消费", "食品饮料", "家电")) {
-                return "消费主题";
+            if (containsAny(name, "恒生科技", "恒生互联网", "港股科技")) {
+                return "恒生科技";
             }
-            if (containsAny(name, "医药", "医疗", "创新药", "生物")) {
-                return "医药主题";
+            if (containsAny(name, "恒生", "港股")) {
+                return "港股";
             }
-            if (containsAny(name, "芯片", "半导体", "电子")) {
-                return "半导体主题";
+            if (containsAny(name, "纳斯达克", "纳指")) {
+                return "纳斯达克";
             }
-            if (containsAny(name, "人工智能", "AI", "机器人", "算力")) {
-                return "人工智能主题";
+            if (containsAny(name, "标普500", "标普医疗", "标普信息")) {
+                return "标普500";
             }
-            if (containsAny(name, "新能源车", "新能源", "光伏", "储能", "锂电")) {
-                return "新能源主题";
+            if (containsAny(name, "美国", "美股")) {
+                return "美股";
             }
-            if (containsAny(name, "军工", "国防", "航天")) {
-                return "军工主题";
+            if (containsAny(name, "全球", "全球科技")) {
+                return "全球";
             }
-            if (containsAny(name, "红利", "高股息")) {
-                return "红利主题";
-            }
-            if (containsAny(name, "成长")) {
-                return "成长风格";
-            }
-            if (containsAny(name, "价值")) {
-                return "价值风格";
-            }
-            if (containsAny(name, "蓝筹")) {
-                return "蓝筹风格";
-            }
-            if (containsAny(name, "指数")) {
-                return "指数基金";
-            }
-            if (containsAny(name, "混合")) {
-                return "混合基金";
-            }
-            return "公募基金";
+            // 商品期货基金 → 期货主力连续（Sina nf_xxx）
+            if (containsAny(name, "白银")) return "白银";
+            if (containsAny(name, "黄金")) return "黄金";
+            if (containsAny(name, "原油", "能源")) return "原油";
+            if (containsAny(name, "有色金属", "有色")) return "有色金属";
+            if (containsAny(name, "铜")) return "铜";
+            if (containsAny(name, "豆粕")) return "豆粕";
+            if (containsAny(name, "铁矿")) return "铁矿石";
+            if (containsAny(name, "螺纹")) return "螺纹钢";
+            // 无法匹配到有实时数据源的板块 → 不显示
+            return null;
         }
         return "-";
     }

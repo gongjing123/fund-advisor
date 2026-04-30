@@ -1978,3 +1978,41 @@ h1, h2, h3 { margin: 10px 0 12px; }
     min-width: 520px;
   }
 }
+
+/* ── Sector overview grid ── */
+.sector-grid-inner {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sector-chip {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: center;
+}
+
+.sector-chip-name {
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.sector-chip-change {
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.sector-chip-rise {
+  font-size: 0.75rem;
+  opacity: 0.6;
+  margin-top: 2px;
+}
+
+@media (max-width: 900px) {
+  .sector-grid-inner {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
